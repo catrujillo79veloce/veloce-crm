@@ -1,3 +1,8 @@
+import {
+  sendTelnyxWhatsAppMedia,
+  sendTelnyxWhatsAppText,
+} from "@/lib/integrations/telnyx"
+
 const GRAPH_API_VERSION = "v25.0"
 const GRAPH_API_BASE = `https://graph.facebook.com/${GRAPH_API_VERSION}`
 
@@ -13,10 +18,31 @@ export interface SendResult {
   messageId?: string
 }
 
+/** Which service carries a WhatsApp message. */
+export type WhatsAppProvider = "meta" | "telnyx"
+
+export interface SendOptions {
+  /**
+   * Transport to use. Defaults to WHATSAPP_PROVIDER ("meta" unless set to
+   * "telnyx"). Replies pass the transport the customer wrote on.
+   */
+  provider?: WhatsAppProvider
+}
+
+/** The transport used when a caller does not name one. */
+export function defaultWhatsAppProvider(): WhatsAppProvider {
+  return process.env.WHATSAPP_PROVIDER === "telnyx" ? "telnyx" : "meta"
+}
+
 export async function sendWhatsAppMessage(
   to: string,
-  message: string
+  message: string,
+  options?: SendOptions
 ): Promise<SendResult> {
+  if ((options?.provider ?? defaultWhatsAppProvider()) === "telnyx") {
+    return sendTelnyxWhatsAppText(to, message)
+  }
+
   const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID
   const accessToken = process.env.WHATSAPP_ACCESS_TOKEN
 
@@ -119,8 +145,13 @@ export async function sendWhatsAppMedia(
   kind: "image" | "video" | "audio" | "document",
   link: string,
   caption?: string,
-  filename?: string
+  filename?: string,
+  options?: SendOptions
 ): Promise<SendResult> {
+  if ((options?.provider ?? defaultWhatsAppProvider()) === "telnyx") {
+    return sendTelnyxWhatsAppMedia(to, kind, link, caption, filename)
+  }
+
   const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID
   const accessToken = process.env.WHATSAPP_ACCESS_TOKEN
   if (!phoneNumberId || !accessToken) {
@@ -268,11 +299,17 @@ export interface ParsedWhatsAppMessage {
     kind: WhatsAppMediaKind
     mime: string
     filename?: string
+    /** Direct download URL, when the transport provides one (Telnyx). */
+    url?: string
+    /** Bearer token that URL needs, if any. */
+    bearerToken?: string
   }
   /** Present when the user arrived from a Click-to-WhatsApp ad. */
   referral?: MessageReferral
   /** Id of the message this one replies to (the user swiped to quote it). */
   quotedMessageId?: string
+  /** Transport the message arrived on. Absent means Meta's Cloud API. */
+  provider?: WhatsAppProvider
 }
 
 export function parseWhatsAppWebhook(

@@ -1,0 +1,90 @@
+import { NextRequest, NextResponse } from "next/server"
+import { waitUntil } from "@vercel/functions"
+import { createAdminClient } from "@/lib/supabase/admin"
+import {
+  parseTelnyxWebhook,
+  verifyTelnyxSignature,
+} from "@/lib/integrations/telnyx"
+import { processWhatsAppMessages } from "@/lib/whatsapp/process-inbound"
+import { processBusinessAppEcho } from "@/lib/whatsapp/process-echo"
+
+// ---------------------------------------------------------------------------
+// POST /api/webhooks/telnyx
+//
+// WhatsApp messages for the shop's own number, relayed by Telnyx
+// (coexistence). Same pipeline as the Meta webhook; see lib/integrations/
+// telnyx.ts for what is translated and how it is configured.
+//
+// Telnyx expects a 2xx within 2 seconds and retries otherwise, and the bot
+// needs longer than that to answer. So the request is acknowledged at once
+// and the work continues in the background (waitUntil keeps the function
+// alive). Retries are harmless anyway: every path de-duplicates by message id.
+// ---------------------------------------------------------------------------
+
+export const maxDuration = 60
+
+export async function POST(request: NextRequest) {
+  const publicKey = process.env.TELNYX_PUBLIC_KEY
+  if (!publicKey) {
+    // Not configured yet: refuse rather than accept unsigned traffic.
+    return NextResponse.json({ error: "Telnyx not configured" }, { status: 503 })
+  }
+
+  const rawBody = await request.text()
+  const verified = verifyTelnyxSignature({
+    rawBody,
+    signature: request.headers.get("telnyx-signature-ed25519"),
+    timestamp: request.headers.get("telnyx-timestamp"),
+    publicKey,
+  })
+  if (!verified) {
+    console.warn("[Telnyx Webhook] Invalid signature — rejected")
+    return NextResponse.json({ error: "Invalid signature" }, { status: 401 })
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let body: any
+  try {
+    body = JSON.parse(rawBody)
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 })
+  }
+
+  waitUntil(
+    handle(body).catch((err) =>
+      console.error("[Telnyx] Processing error:", err)
+    )
+  )
+  return NextResponse.json({ status: "ok" }, { status: 200 })
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function handle(body: any): Promise<void> {
+  const event = parseTelnyxWebhook(body)
+
+  switch (event.kind) {
+    case "inbound":
+      await processWhatsAppMessages([event.message])
+      return
+
+    case "echo": {
+      const outcome = await processBusinessAppEcho(createAdminClient(), event.echo)
+      console.log("[Telnyx] Business app message:", outcome)
+      return
+    }
+
+    case "id_mapping": {
+      // Alerts are stored under Telnyx's id; the operator's reply quotes the
+      // WhatsApp id. Re-key the alert so that reply can find it.
+      const supabase = createAdminClient()
+      await supabase
+        .from("crm_admin_alerts")
+        .update({ wa_message_id: event.whatsappId })
+        .eq("wa_message_id", event.telnyxId)
+      return
+    }
+
+    default:
+      console.log("[Telnyx] Ignored event:", event.reason)
+  }
+}
