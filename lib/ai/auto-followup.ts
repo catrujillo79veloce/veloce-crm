@@ -245,14 +245,26 @@ export async function runAutoFollowups(
       return skip("send_failed")
     }
 
-    await supabase.from("crm_interactions").insert({
+    // The saved row is what stops the next run from writing to this customer
+    // again, so a failed save is retried once and logged loudly.
+    const row = {
       contact_id: contactId,
       type,
       direction: "outbound",
       body: text,
       channel_metadata: { ai_generated: true, followup: true },
       occurred_at: new Date().toISOString(),
-    })
+    }
+    let { error: saveError } = await supabase.from("crm_interactions").insert(row)
+    if (saveError) {
+      ;({ error: saveError } = await supabase.from("crm_interactions").insert(row))
+    }
+    if (saveError) {
+      console.error(
+        `[AutoFollowup] SENT BUT NOT SAVED for ${contactId} — may repeat:`,
+        saveError
+      )
+    }
     result.sent++
   }
 

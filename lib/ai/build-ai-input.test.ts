@@ -141,3 +141,16 @@ test("the ad stays attached to the first message in later turns", () => {
   assert.ok(history[0].content.endsWith("info"))
   assert.equal(history[2].content, "y en talla S?")
 })
+
+test("history carries voice notes sent by the team", () => {
+  const history = toConversationHistory([
+    { direction: "inbound", body: "listo, me sirve" },
+    { direction: "outbound", body: null, media_type: "audio", transcription: "Te la dejo en diez millones." },
+    { direction: "outbound", body: null, media_type: "audio", transcription: null },
+  ])
+  assert.equal(history.length, 3)
+  assert.equal(history[0].role, "assistant")
+  assert.match(history[0].content, /no conoces su contenido/)
+  assert.match(history[1].content, /Te la dejo en diez millones/)
+  assert.equal(history[2].content, "listo, me sirve")
+})

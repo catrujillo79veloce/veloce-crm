@@ -96,13 +96,19 @@ export async function pauseAIForContact(
   supabase: ReturnType<typeof createAdminClient>,
   contactId: string
 ): Promise<void> {
-  await supabase
-    .from("crm_contacts")
-    .update({
-      ai_enabled: false,
-      ai_paused_at: new Date().toISOString(),
-    })
-    .eq("id", contactId)
+  // Retried once: if this write is lost the bot keeps answering on top of the
+  // person who just took over the conversation.
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const { error } = await supabase
+      .from("crm_contacts")
+      .update({
+        ai_enabled: false,
+        ai_paused_at: new Date().toISOString(),
+      })
+      .eq("id", contactId)
+    if (!error) return
+    console.error(`[ShouldAIReply] Pause failed (attempt ${attempt}):`, error)
+  }
 }
 
 /**
