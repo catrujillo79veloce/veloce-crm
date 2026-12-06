@@ -9,6 +9,8 @@ export interface SendResult {
   ok: boolean
   error?: string
   errorCode?: number | string
+  /** WhatsApp id of the message we sent (text sends only). */
+  messageId?: string
 }
 
 export async function sendWhatsAppMessage(
@@ -49,8 +51,9 @@ export async function sendWhatsAppMessage(
     }
 
     const data = await response.json()
-    console.log("[WhatsApp] Message sent, id:", data.messages?.[0]?.id)
-    return { ok: true }
+    const messageId: string | undefined = data.messages?.[0]?.id
+    console.log("[WhatsApp] Message sent, id:", messageId)
+    return { ok: true, messageId }
   } catch (error) {
     console.error("[WhatsApp] Send message exception:", error)
     return { ok: false, error: "Error de red contactando a WhatsApp" }
@@ -268,6 +271,8 @@ export interface ParsedWhatsAppMessage {
   }
   /** Present when the user arrived from a Click-to-WhatsApp ad. */
   referral?: MessageReferral
+  /** Id of the message this one replies to (the user swiped to quote it). */
+  quotedMessageId?: string
 }
 
 export function parseWhatsAppWebhook(
@@ -318,6 +323,8 @@ export function parseWhatsAppWebhook(
             senderName: contactMap.get(msg.from),
             media,
             referral: extractReferral(msg),
+            quotedMessageId:
+              typeof msg.context?.id === "string" ? msg.context.id : undefined,
           })
         }
       }

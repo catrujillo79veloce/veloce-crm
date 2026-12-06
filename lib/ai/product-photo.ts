@@ -13,6 +13,11 @@
 // ---------------------------------------------------------------------------
 
 import { createAdminClient } from "@/lib/supabase/admin"
+import {
+  getWebProducts,
+  webProductName,
+  webProductPhotoUrl,
+} from "@/lib/ai/web-catalog"
 
 const PHOTO_MARKER = /\[FOTO:\s*([^\]]*)\]/gi
 
@@ -144,7 +149,8 @@ export function pickProductByName<T extends Candidate>(
 }
 
 /**
- * Find the stored image of an active product the bot asked to show. Returns
+ * Find the image of a product the bot asked to show: the website's photo for
+ * website products, the stored image for the CRM's own (services). Returns
  * null when there is no match, no photo, or the photo is in a format Meta
  * refuses to deliver — the caller then just sends the text.
  */
@@ -157,15 +163,33 @@ export async function findProductPhoto(
     const supabase = createAdminClient()
     const { data, error } = await supabase
       .from("crm_products")
-      .select("name, image_url")
+      .select("name, image_url, category")
       .eq("is_active", true)
       .not("image_url", "is", null)
 
     if (error || !data) return null
 
-    const candidates: Candidate[] = data
+    // Same split as the catalog block: with the website loaded it owns the
+    // products and the CRM only contributes its services. Mixing both would
+    // list "Orbea Orca M30" twice, and a tie means no photo at all.
+    const webProducts = await getWebProducts()
+    const webCandidates: Candidate[] = webProducts
+      .map((p) => ({ name: webProductName(p), imageUrl: webProductPhotoUrl(p) }))
+      .filter(
+        (c): c is Candidate => !!c.imageUrl && isSendablePhotoUrl(c.imageUrl)
+      )
+
+    const dbCandidates: Candidate[] = data
       .filter((p) => isSendablePhotoUrl(p.image_url as string | null))
+      .filter(
+        (p) =>
+          webCandidates.length === 0 ||
+          p.category === "service" ||
+          p.category === "indoor_cycling"
+      )
       .map((p) => ({ name: String(p.name), imageUrl: String(p.image_url) }))
+
+    const candidates = [...webCandidates, ...dbCandidates]
 
     return pickProductByName(name, candidates)
   } catch (e) {

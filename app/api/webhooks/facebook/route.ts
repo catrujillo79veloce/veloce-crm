@@ -8,6 +8,7 @@ import {
   sendFacebookMedia,
 } from "@/lib/integrations/facebook"
 import { extractPhotoRequest, findProductPhoto } from "@/lib/ai/product-photo"
+import { extractAdvisorRequest, sendAdvisorAlert } from "@/lib/ai/escalation"
 import { formatReplyForChannel } from "@/lib/ai/format-reply"
 import {
   extractFirstAttachment,
@@ -413,7 +414,23 @@ async function processMessengerMessages(body: any) {
         // the photo right after, like a human asesor would send it.
         // ...then strip the markdown the model still writes: Messenger
         // renders no markup at all, so **negrita** reaches the customer as-is.
-        const { text: rawReply, productName } = extractPhotoRequest(aiResponse)
+        // The bot flags what it cannot settle itself with [ASESOR: ...]. Strip
+        // the marker and ping the operator, who can answer by replying to that
+        // ping in WhatsApp.
+        const advisor = extractAdvisorRequest(aiResponse)
+        if (advisor.reason) {
+          background.push(
+            sendAdvisorAlert({
+              supabase,
+              contactId,
+              contactName,
+              channel: "facebook",
+              reason: advisor.reason,
+              customerMessage: alertText,
+            }).catch((e) => console.error("[Messenger] Advisor alert failed:", e))
+          )
+        }
+        const { text: rawReply, productName } = extractPhotoRequest(advisor.text)
         const replyText = formatReplyForChannel(rawReply, "messenger")
         const photo = productName ? await findProductPhoto(productName) : null
         if (productName && !photo) {

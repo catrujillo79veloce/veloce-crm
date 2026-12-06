@@ -7,6 +7,7 @@ import {
   sendInstagramMedia,
 } from "@/lib/integrations/instagram"
 import { extractPhotoRequest, findProductPhoto } from "@/lib/ai/product-photo"
+import { extractAdvisorRequest, sendAdvisorAlert } from "@/lib/ai/escalation"
 import { formatReplyForChannel } from "@/lib/ai/format-reply"
 import { generateAgentResponse } from "@/lib/ai/veloce-agent"
 import { detectHotMessage, sendHotAlert } from "@/lib/ai/hot-detector"
@@ -378,7 +379,23 @@ async function processInstagramMessages(body: any) {
       // the photo right after, like a human asesor would send it.
       // ...then strip the markdown the model still writes: Instagram DM
       // renders no markup at all, so **negrita** reaches the customer as-is.
-      const { text: rawReply, productName } = extractPhotoRequest(aiResponse)
+      // The bot flags what it cannot settle itself with [ASESOR: ...]. Strip
+      // the marker and ping the operator, who can answer by replying to that
+      // ping in WhatsApp.
+      const advisor = extractAdvisorRequest(aiResponse)
+      if (advisor.reason) {
+        background.push(
+          sendAdvisorAlert({
+            supabase,
+            contactId,
+            contactName,
+            channel: "instagram",
+            reason: advisor.reason,
+            customerMessage: alertText,
+          }).catch((e) => console.error("[Instagram] Advisor alert failed:", e))
+        )
+      }
+      const { text: rawReply, productName } = extractPhotoRequest(advisor.text)
       const replyText = formatReplyForChannel(rawReply, "instagram")
       const photo = productName ? await findProductPhoto(productName) : null
       if (productName && !photo) {

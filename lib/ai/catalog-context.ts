@@ -1,32 +1,37 @@
 // ---------------------------------------------------------------------------
 // Catalog context for the Veloce AI agent.
 //
-// Fetches the active product catalog from crm_products and formats it as a
-// compact text block that gets injected into the agent's system prompt, so
-// the bot can quote REAL prices and availability instead of deferring every
-// product question to a human.
+// Builds the "CATALOGO ACTUAL" block that gets injected into the agent's
+// system prompt, so the bot quotes REAL prices and specs instead of deferring
+// every product question to a human. Two sources:
 //
-// Each product also carries its description (specs, size chart, price
-// conditions) on a "Detalle:" line, so the bot can answer "que grupo trae?"
-// instead of deferring to a human.
+//   1. The website (bicicletasveloce.com) — every product, with the price the
+//      customer sees there. See web-catalog.ts.
+//   2. crm_products — the services (taller, Bike Fit, Indoor Cycling), which
+//      the website does not list as priced products.
 //
-// The catalog is small (~10-30 products), so we inject all of it rather than
-// doing keyword retrieval. A 60-second in-memory cache avoids hitting the DB
-// on every inbound message during a busy conversation burst.
+// If the website cannot be read, crm_products is used for everything, exactly
+// as before, so the bot never ends up with an empty catalog.
+//
+// Each product can carry a "Detalle:" line (specs, size chart, price
+// conditions) so the bot can answer "que grupo trae?" on its own.
 // ---------------------------------------------------------------------------
 
 import { createAdminClient } from "@/lib/supabase/admin"
 import { isSendablePhotoUrl } from "@/lib/ai/product-photo"
+import { formatWebCatalogLines, getWebProducts } from "@/lib/ai/web-catalog"
 
-interface CatalogCacheEntry {
-  block: string
-  fetchedAt: number
+interface DbLine {
+  category: string
+  line: string
 }
 
-let cache: CatalogCacheEntry | null = null
+let cache: { lines: DbLine[]; fetchedAt: number } | null = null
 const CACHE_TTL_MS = 60_000
 /** The shop's own name, lowercase — it is never a manufacturer. */
 const SHOP_BRAND = "veloce"
+/** crm_products categories that stay authoritative even when the website loads. */
+const SERVICE_CATEGORIES = new Set(["service", "indoor_cycling"])
 /**
  * Cap per product so one very long description cannot bloat every request.
  * The longest today is ~640 chars (a full spec sheet plus size chart).
@@ -63,9 +68,10 @@ const CATEGORY_LABELS: Record<string, string> = {
   service: "Servicio",
 }
 
-export async function getCatalogBlock(): Promise<string> {
+/** Active crm_products rows, formatted, cached for a minute. */
+async function getDbLines(): Promise<DbLine[]> {
   if (cache && Date.now() - cache.fetchedAt < CACHE_TTL_MS) {
-    return cache.block
+    return cache.lines
   }
 
   try {
@@ -79,9 +85,7 @@ export async function getCatalogBlock(): Promise<string> {
       .order("category", { ascending: true })
       .order("price", { ascending: false })
 
-    if (error || !data || data.length === 0) {
-      return ""
-    }
+    if (error || !data) return cache?.lines ?? []
 
     const lines = data.map((p) => {
       const cat = CATEGORY_LABELS[p.category as string] ?? p.category
@@ -117,17 +121,47 @@ export async function getCatalogBlock(): Promise<string> {
         : ""
       const description = formatDescription(p.description as string | null)
       const detail = description ? `\n  Detalle: ${description}` : ""
-      return `- [${cat}] ${brand}${name} — ${priceStr} (${stock})${sizes}${photo}${detail}`
+      return {
+        category: String(p.category),
+        line: `- [${cat}] ${brand}${name} — ${priceStr} (${stock})${sizes}${photo}${detail}`,
+      }
     })
 
-    const block = `## CATALOGO ACTUAL (precios reales, usa SIEMPRE estos datos)\n${lines.join("\n")}`
-
-    cache = { block, fetchedAt: Date.now() }
-    return block
+    cache = { lines, fetchedAt: Date.now() }
+    return lines
   } catch (e) {
     console.error("[CatalogContext] Failed to load catalog:", e)
-    return ""
+    return cache?.lines ?? []
   }
+}
+
+/**
+ * The catalog block for the system prompt.
+ *
+ * `query` is the recent conversation text: the products it mentions get their
+ * full description attached; the rest stay as one line each.
+ */
+export async function getCatalogBlock(query = ""): Promise<string> {
+  const [webProducts, dbLines] = await Promise.all([
+    getWebProducts(),
+    getDbLines(),
+  ])
+
+  const lines: string[] = []
+  if (webProducts.length > 0) {
+    lines.push(...formatWebCatalogLines(webProducts, query))
+    // The website is the price list for products; the CRM keeps the services.
+    lines.push(
+      ...dbLines
+        .filter((l) => SERVICE_CATEGORIES.has(l.category))
+        .map((l) => l.line)
+    )
+  } else {
+    lines.push(...dbLines.map((l) => l.line))
+  }
+
+  if (lines.length === 0) return ""
+  return `## CATALOGO ACTUAL (precios reales, los mismos de bicicletasveloce.com; usa SIEMPRE estos datos)\n${lines.join("\n")}`
 }
 
 /** Invalidate the cache (call after a product update if needed). */

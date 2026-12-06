@@ -7,6 +7,12 @@ import {
   sendWhatsAppMedia,
 } from "@/lib/integrations/whatsapp"
 import { extractPhotoRequest, findProductPhoto } from "@/lib/ai/product-photo"
+import {
+  extractAdvisorRequest,
+  sendAdvisorAlert,
+  handleAdminReply,
+  isAdminPhone,
+} from "@/lib/ai/escalation"
 import { formatReplyForChannel } from "@/lib/ai/format-reply"
 import { normalizePhone } from "@/lib/utils"
 import { generateAgentResponse } from "@/lib/ai/veloce-agent"
@@ -121,6 +127,20 @@ async function processAndReply(body: any) {
         .limit(1)
 
       if (existing && existing.length > 0) continue
+
+      // --- Operator replying to one of our alerts ---
+      // The operator swipes on an alert in WhatsApp and types: that answer
+      // goes to the customer the alert was about, not into the bot.
+      if (msg.quotedMessageId && isAdminPhone(normalizedPhone)) {
+        const handled = await handleAdminReply({
+          supabase,
+          messageId: msg.messageId,
+          quotedMessageId: msg.quotedMessageId,
+          text: msg.message || msg.caption || "",
+          hasMedia: !!msg.media,
+        })
+        if (handled) continue
+      }
 
       // --- Upsert contact ---
       let contactId: string
@@ -395,7 +415,23 @@ async function processAndReply(body: any) {
       // the photo right after, like a human asesor would send it.
       // ...then make it look like a WhatsApp message: the model still writes
       // **negrita** and bullet lists, which WhatsApp shows literally.
-      const { text: rawReply, productName } = extractPhotoRequest(aiResponse)
+      // The bot flags what it cannot settle itself with [ASESOR: ...]. Strip
+      // the marker and ping the operator, who can answer by replying to that
+      // ping in WhatsApp.
+      const advisor = extractAdvisorRequest(aiResponse)
+      if (advisor.reason && !isAdminSelf) {
+        background.push(
+          sendAdvisorAlert({
+            supabase,
+            contactId,
+            contactName,
+            channel: "whatsapp",
+            reason: advisor.reason,
+            customerMessage: alertText,
+          }).catch((e) => console.error("[WhatsApp] Advisor alert failed:", e))
+        )
+      }
+      const { text: rawReply, productName } = extractPhotoRequest(advisor.text)
       const replyText = formatReplyForChannel(rawReply, "whatsapp")
       const photo = productName ? await findProductPhoto(productName) : null
       if (productName && !photo) {

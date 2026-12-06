@@ -11,6 +11,7 @@
 
 import { sendWhatsAppMessage } from "@/lib/integrations/whatsapp"
 import { sendPush } from "@/lib/push/send"
+import { recordAdminAlert, REPLY_HINT } from "@/lib/ai/escalation"
 import type { createAdminClient } from "@/lib/supabase/admin"
 
 const ADMIN_PHONE = process.env.ADMIN_ALERT_PHONE ?? "573176354893"
@@ -115,6 +116,7 @@ export async function notifyAdminOfNewMessage(
 👤 *${contactName}*
 📝 "${preview}"
 
+${REPLY_HINT}
 🔗 ${CRM_BASE_URL}/inbox`
 
   const result = await sendWhatsAppMessage(ADMIN_PHONE, alert)
@@ -128,6 +130,14 @@ export async function notifyAdminOfNewMessage(
     .from("crm_contacts")
     .update({ last_admin_notified_at: new Date().toISOString() })
     .eq("id", contactId)
+
+  // So a WhatsApp reply to this ping can be forwarded to the customer.
+  await recordAdminAlert({
+    messageId: result.messageId,
+    contactId,
+    channel,
+    kind: "message",
+  })
 
   console.log(`[NotifyAdmin] Pinged admin about ${contactName} (${channel})`)
   return true

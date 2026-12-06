@@ -5,6 +5,7 @@
 
 import { sendWhatsAppMessage } from "@/lib/integrations/whatsapp"
 import { sendPush } from "@/lib/push/send"
+import { recordAdminAlert, REPLY_HINT } from "@/lib/ai/escalation"
 
 // Keywords grouped by intensity
 const HOT_KEYWORDS = {
@@ -131,6 +132,7 @@ ${channelEmoji} Canal: *${channel.toUpperCase()}*
 
 🎯 Palabra detectada: "${detection.matchedKeyword}"
 
+${REPLY_HINT}
 Ver en CRM: ${crmBaseUrl}/contacts/${contactId}`
 
   // A buying-intent message is the single most valuable notification the CRM
@@ -159,5 +161,12 @@ Ver en CRM: ${crmBaseUrl}/contacts/${contactId}`
     console.error("[HotAlert] WhatsApp failed:", waResult.value.error)
     return false
   }
+  // So a WhatsApp reply to this alert can be forwarded to the customer.
+  await recordAdminAlert({
+    messageId: waResult.value.messageId,
+    contactId,
+    channel,
+    kind: "hot",
+  })
   return true
 }
