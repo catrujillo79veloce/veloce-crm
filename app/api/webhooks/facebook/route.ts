@@ -23,6 +23,7 @@ import { shouldAIReply } from "@/lib/ai/should-reply"
 import { transcribeAudio } from "@/lib/ai/transcribe"
 import { captionImage } from "@/lib/ai/vision"
 import {
+  buildAdContext,
   buildAIInput,
   describeInbound,
   HISTORY_COLUMNS,
@@ -395,11 +396,7 @@ async function processMessengerMessages(body: any) {
         }
         // If the user came from an ad, tell the bot which one so a bare
         // "info" / "precio?" can be answered in context (parity with WhatsApp).
-        const adContext = referral
-          ? `[Contexto: el cliente llegó desde la pauta "${
-              referral.headline ?? "Click-to-Messenger"
-            }"${referral.body ? ` — texto del anuncio: "${referral.body}"` : ""}. Si pregunta algo genérico como "info" o "precio", se refiere a lo que ofrece ese anuncio.]\n\n`
-          : ""
+        const adContext = buildAdContext(referral)
         const aiResponse = await generateAgentResponse(
           adContext + promptForAI,
           conversationHistory

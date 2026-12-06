@@ -51,12 +51,48 @@ export function buildAIInput(params: BuildAIInputParams): string | null {
 }
 
 // ---------------------------------------------------------------------------
+// Ad context
+// ---------------------------------------------------------------------------
+
+/** The part of an ad referral the bot needs (WhatsApp, Instagram, Messenger). */
+export interface AdReferral {
+  headline?: string | null
+  body?: string | null
+}
+
+/**
+ * Tell the bot which ad the customer tapped, and that its first answer must
+ * be about what THAT ad offers. Works for any ad with no per-campaign setup:
+ * Meta attaches the ad's own text to the customer's first message.
+ *
+ * Returns "" when there is no referral.
+ */
+export function buildAdContext(
+  referral: AdReferral | null | undefined,
+  fallbackHeadline = "anuncio de Veloce"
+): string {
+  if (!referral) return ""
+  const headline = referral.headline?.trim() || fallbackHeadline
+  const body = referral.body?.trim()
+  const adText = body
+    ? ` Texto del anuncio: "${body.length > 900 ? body.slice(0, 900) + "..." : body}".`
+    : ""
+  return (
+    `[Contexto: el cliente llego desde el anuncio "${headline}".${adText} ` +
+    `Tu respuesta debe ser sobre lo que ofrece ESE anuncio, aunque el cliente solo escriba "hola", "info" o "precio": ` +
+    `si el anuncio es de un producto, da de una vez su precio del catalogo, sus datos clave y sus tallas; ` +
+    `si es de una categoria o de varias marcas, da el rango de precios de esas marcas o categoria en el catalogo y dos o tres opciones concretas con precio. ` +
+    `No le preguntes que busca: ya lo sabes por el anuncio. Si el anuncio menciona un precio distinto al del catalogo, vale el del catalogo.]\n\n`
+  )
+}
+
+// ---------------------------------------------------------------------------
 // Conversation history
 // ---------------------------------------------------------------------------
 
 /** The columns of crm_interactions the history is built from. */
 export const HISTORY_COLUMNS =
-  "direction, body, media_type, media_caption, transcription, vision_caption, channel_message_id"
+  "direction, body, media_type, media_caption, transcription, vision_caption, channel_message_id, channel_metadata"
 
 export interface HistoryRow {
   direction: string
@@ -66,6 +102,8 @@ export interface HistoryRow {
   transcription?: string | null
   vision_caption?: string | null
   channel_message_id?: string | null
+  /** Holds `referral` on the message that arrived from an ad. */
+  channel_metadata?: unknown
 }
 
 /**
@@ -108,7 +146,16 @@ export function toConversationHistory(
         // an instruction for the live turn, not something to replay.
         mediaType: row.transcription ? row.media_type : null,
       }) ?? (row.media_type ? `[El cliente envio un archivo: ${row.media_type}]` : null)
-    if (content) history.push({ role: "user", content })
+    // The ad the customer came from arrives only on their first message.
+    // Keep it attached to that turn so later answers still know the ad.
+    const referral =
+      row.channel_metadata && typeof row.channel_metadata === "object"
+        ? ((row.channel_metadata as { referral?: AdReferral }).referral ?? null)
+        : null
+    const adContext = buildAdContext(referral)
+    if (content || adContext) {
+      history.push({ role: "user", content: adContext + (content ?? "") })
+    }
   }
   return history
 }

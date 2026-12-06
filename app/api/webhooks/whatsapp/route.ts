@@ -26,6 +26,7 @@ import {
 import { transcribeAudio } from "@/lib/ai/transcribe"
 import { captionImage } from "@/lib/ai/vision"
 import {
+  buildAdContext,
   buildAIInput,
   describeInbound,
   HISTORY_COLUMNS,
@@ -392,11 +393,7 @@ async function processAndReply(body: any) {
       }
       // If the user came from an ad, tell the bot which one so a bare
       // "info" / "precio?" can be answered in context.
-      const adContext = msg.referral
-        ? `[Contexto: el cliente llegó desde la pauta "${
-            msg.referral.headline ?? "Click-to-WhatsApp"
-          }"${msg.referral.body ? ` — texto del anuncio: "${msg.referral.body}"` : ""}. Si pregunta algo genérico como "info" o "precio", se refiere a lo que ofrece ese anuncio.]\n\n`
-        : ""
+      const adContext = buildAdContext(msg.referral)
       const aiResponse = await generateAgentResponse(
         adContext + promptForAI,
         conversationHistory

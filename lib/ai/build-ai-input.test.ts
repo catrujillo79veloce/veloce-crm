@@ -111,3 +111,33 @@ test("shared reels and posts are read, with their caption", () => {
     undefined
   )
 })
+
+test("an ad referral tells the bot to answer about that ad", async () => {
+  const { buildAdContext } = await import("@/lib/ai/build-ai-input")
+  assert.equal(buildAdContext(null), "")
+  const ctx = buildAdContext({
+    headline: "VelocecyclingMDE",
+    body: "La Orbea Oiz H30 es una doble suspensión de cross country",
+  })
+  assert.ok(ctx.includes('desde el anuncio "VelocecyclingMDE"'))
+  assert.ok(ctx.includes("Orbea Oiz H30"))
+  assert.ok(ctx.includes("No le preguntes que busca"))
+  assert.ok(ctx.endsWith("\n\n"))
+})
+
+test("the ad stays attached to the first message in later turns", () => {
+  const history = toConversationHistory([
+    { direction: "inbound", body: "y en talla S?", channel_message_id: "m3" },
+    { direction: "outbound", body: "La Oiz H30 esta en $10.499.000." },
+    {
+      direction: "inbound",
+      body: "info",
+      channel_message_id: "m1",
+      channel_metadata: { referral: { headline: "Veloce", body: "Orbea Oiz H30" } },
+    },
+  ])
+  assert.equal(history.length, 3)
+  assert.ok(history[0].content.includes("Orbea Oiz H30"))
+  assert.ok(history[0].content.endsWith("info"))
+  assert.equal(history[2].content, "y en talla S?")
+})
