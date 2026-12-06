@@ -39,7 +39,7 @@ export async function transcribeAudio(
 
   try {
     // 1. Fetch the audio bytes from the public URL
-    const audioResp = await fetch(opts.audioUrl)
+    const audioResp = await fetch(opts.audioUrl, { signal: AbortSignal.timeout(25_000) })
     if (!audioResp.ok) {
       console.error(
         "[Transcribe] Failed to fetch audio:",
@@ -69,6 +69,7 @@ export async function transcribeAudio(
 
     // 3. Call Whisper
     const resp = await fetch(WHISPER_ENDPOINT, {
+      signal: AbortSignal.timeout(25_000),
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`,

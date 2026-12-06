@@ -187,6 +187,8 @@ Tu, SI ese producto dice "FOTO disponible" en el catalogo: "Claro que si! 📸 T
 Tu, si ese producto NO dice "FOTO disponible": "Esa referencia todavia no la tengo en foto por aqui, pero un asesor te la envia enseguida 📲. Tambien te invito a la tienda para verla en persona. Te confirmo con el asesor?"`
 
 const anthropic = new Anthropic({
+  timeout: 30_000,
+  maxRetries: 1,
   apiKey: process.env.ANTHROPIC_API_KEY,
 })
 

@@ -44,6 +44,7 @@ export async function sendInstagramMessage(
   try {
     const url = `${GRAPH_API_BASE}/me/messages`
     const response = await fetch(url, {
+      signal: AbortSignal.timeout(15_000),
       method: "POST",
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -82,6 +83,7 @@ export async function sendInstagramMedia(
   try {
     const apiUrl = `${GRAPH_API_BASE}/me/messages`
     const response = await fetch(apiUrl, {
+      signal: AbortSignal.timeout(15_000),
       method: "POST",
       headers: {
         Authorization: `Bearer ${accessToken}`,

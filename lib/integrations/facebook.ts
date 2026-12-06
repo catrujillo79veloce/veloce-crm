@@ -42,6 +42,7 @@ export async function sendFacebookMessage(
   try {
     const url = `${GRAPH_API_BASE}/me/messages?access_token=${accessToken}`
     const response = await fetch(url, {
+      signal: AbortSignal.timeout(15_000),
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -77,6 +78,7 @@ export async function sendFacebookMedia(
   try {
     const apiUrl = `${GRAPH_API_BASE}/me/messages?access_token=${accessToken}`
     const response = await fetch(apiUrl, {
+      signal: AbortSignal.timeout(15_000),
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -179,7 +181,7 @@ export async function fetchLeadData(
 
   try {
     const url = `${GRAPH_API_BASE}/${leadgenId}?access_token=${accessToken}`
-    const response = await fetch(url)
+    const response = await fetch(url, { signal: AbortSignal.timeout(15_000) })
 
     if (!response.ok) {
       const err = await response.text()
