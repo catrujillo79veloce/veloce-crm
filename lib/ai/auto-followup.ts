@@ -41,7 +41,7 @@ export const MIN_HOURS = 8
 export const MAX_HOURS = 23
 const FOLLOWUP_COOLDOWN_DAYS = 7
 /** Upper bound per run, so one run can never blast a backlog. */
-const MAX_PER_RUN = 12
+const MAX_PER_RUN = 20
 const CONCURRENCY = 4
 /** Stop starting new work after this long (the route has 60 s). */
 const TIME_BUDGET_MS = 40_000
@@ -145,7 +145,9 @@ export async function runAutoFollowups(
     .in("type", Object.keys(CHANNELS))
     .gte("occurred_at", from)
     .lte("occurred_at", to)
-    .order("occurred_at", { ascending: false })
+    // Oldest first: those are the customers whose 24 hours run out soonest,
+    // so they must not be the ones a per-run limit leaves out.
+    .order("occurred_at", { ascending: true })
     .limit(500)
 
   if (error) {
