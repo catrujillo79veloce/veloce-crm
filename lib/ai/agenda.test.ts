@@ -83,3 +83,19 @@ test("the agenda is only loaded for scheduling conversations", () => {
   assert.equal(isSchedulingConversation("¿Puedo pasar el sábado?"), true)
   assert.equal(isSchedulingConversation("precio de la oiz h30"), false)
 })
+
+test("closed dates are validated", async () => {
+  const { normalizeClosedDates, extractBookingRequest: extract } = await import(
+    "@/lib/ai/agenda"
+  )
+  assert.deepEqual(normalizeClosedDates(["2026-12-08", "8 de diciembre", 5]), [
+    "2026-12-08",
+  ])
+  assert.deepEqual(normalizeClosedDates(null), [])
+  // The workshop has two bookable services.
+  assert.equal(
+    extract("Listo\n[CITA: taller_alistada | 2026-12-09 10:00 | Ana]").request
+      ?.serviceId,
+    "taller_alistada"
+  )
+})

@@ -36,10 +36,38 @@ const CACHE_TTL_MS = 60_000
 
 /** Services the bot may book, and how it should talk about each. */
 export const BOOKABLE_SERVICES: Record<string, string> = {
-  bike_fit_retul: "Bike Fit Retul 3D",
-  taller_mantenimiento: "Taller (mantenimiento o alistada)",
+  bike_fit_retul: "Bike Fit Retul 3D (1 hora)",
+  taller_alistada: "Taller: alistada",
+  taller_mantenimiento: "Taller: mantenimiento completo",
   asesoria_compra: "Visita a la tienda / asesoria de compra / test ride",
   indoor_cycling: "Clase de Indoor Cycling",
+}
+
+/**
+ * Workshop services are booked per DAY (a daily quota), not per hour: the
+ * "slot" is the opening time, from which the bike can be dropped off.
+ */
+const DROP_OFF_SERVICES = new Set(["taller_alistada", "taller_mantenimiento"])
+
+/** Dates the shop is closed (holidays), as "YYYY-MM-DD" in Colombia time. */
+export function normalizeClosedDates(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter(
+    (v): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v)
+  )
+}
+
+async function getClosedDates(supabase: AdminClient): Promise<string[]> {
+  const { data, error } = await supabase
+    .from("crm_app_settings")
+    .select("value")
+    .eq("key", "agenda_closed_dates")
+    .maybeSingle()
+  if (error) {
+    console.error("[Agenda] Closed-dates lookup failed:", error)
+    return []
+  }
+  return normalizeClosedDates(data?.value)
 }
 
 const SCHEDULING_WORDS =
@@ -116,24 +144,37 @@ export async function getAgendaBlock(
   if (cache && Date.now() - cache.fetchedAt < CACHE_TTL_MS) return cache.block
 
   try {
-    const supabase = createAdminClient() as unknown as SupabaseClient
+    const admin = createAdminClient()
+    const supabase = admin as unknown as SupabaseClient
+    const closed = new Set(await getClosedDates(admin))
     const sections = await Promise.all(
       Object.entries(BOOKABLE_SERVICES).map(async ([id, label]) => {
-        const slots = await getServiceAvailability({
+        const all = await getServiceAvailability({
           supabase,
           serviceId: id,
           fromDate: now,
           daysAhead: DAYS_AHEAD,
         })
+        const slots = all
+          .map((s) => s.starts_at_local)
+          .filter((local) => !closed.has(local.slice(0, 10)))
         if (slots.length === 0) return `${label} [${id}]: sin cupos en los proximos dias.`
-        return `${label} [${id}]:\n${formatSlotsByDay(slots.map((s) => s.starts_at_local)).join("\n")}`
+        return `${label} [${id}]:\n${formatSlotsByDay(slots).join("\n")}`
       })
     )
+    const closedSoon = Array.from(closed)
+      .filter((d) => d >= bogotaToday(now))
+      .sort()
+      .slice(0, 6)
+    const closedNote =
+      closedSoon.length > 0
+        ? `\nDias que la tienda NO abre: ${closedSoon.map((d) => `${describeLocalDate(d)} (${d})`).join(", ")}. Ademas de los domingos.\n`
+        : ""
 
     const today = bogotaToday(now)
     const block = `## AGENDA DISPONIBLE (cupos reales de la agenda de Veloce)
 Hoy es ${describeLocalDate(today)} (${today}). Horas en formato 24 h, hora de Colombia.
-
+${closedNote}
 ${sections.join("\n\n")}
 
 Como agendar (esto REEMPLAZA lo de "un asesor te confirma el cupo" para estos servicios):
@@ -145,7 +186,8 @@ Ejemplo: [CITA: bike_fit_retul | 2026-12-09 10:00 | Juan Perez]
 El sistema quita esa linea (el cliente no la ve), guarda la cita en la agenda y le avisa al equipo. Si el horario se ocupo mientras tanto, el sistema se lo dice al cliente.
 4. Usa la marca SOLO cuando el cliente ya escogio dia y hora. Si solo pregunta o aun esta decidiendo, NO la pongas. Una sola marca por mensaje.
 5. Para cambiar o cancelar una cita ya agendada, no uses esta marca: usa [ASESOR: quiere cambiar o cancelar su cita de <servicio> del <dia>].
-6. Para una visita a la tienda, asesoria de compra o test ride usa el servicio asesoria_compra.`
+6. Para una visita a la tienda, asesoria de compra o test ride usa el servicio asesoria_compra.
+7. TALLER (taller_alistada y taller_mantenimiento): el cupo es por DIA, no por hora. La hora de la lista es desde cuando recibimos la bici ese dia. Dile al cliente "te la recibimos el <dia> desde las <hora>" y que puede traerla durante el horario de la tienda; no le digas que tiene cita a una hora exacta. En la marca usa la fecha y la hora tal cual aparecen en la lista. Si no sabes cual de los dos servicios necesita, explicale la diferencia y pregunta antes de agendar. Si quiere traerla HOY mismo, usa [ASESOR: quiere traer la bici hoy al taller].`
 
     cache = { block, fetchedAt: Date.now() }
     return block
@@ -208,9 +250,11 @@ export interface BookingOutcome {
   booked: boolean
 }
 
-function describeLocalDateTime(localDateTime: string): string {
+function describeLocalDateTime(localDateTime: string, serviceId?: string): string {
   const [day, time] = localDateTime.trim().split(/[ T]/)
-  return `${describeLocalDate(day)} a las ${time}`
+  return serviceId && DROP_OFF_SERVICES.has(serviceId)
+    ? `${describeLocalDate(day)} (trae la bici desde las ${time})`
+    : `${describeLocalDate(day)} a las ${time}`
 }
 
 /**
@@ -257,10 +301,16 @@ export async function applyBookingRequest(params: {
     .limit(1)
   if (already && already.length > 0) return { text: parsed.text, booked: true }
 
+  const closed = await getClosedDates(supabase)
+  const isClosedDay = closed.includes(localDateTime.trim().slice(0, 10))
   const check =
-    startsAt.getTime() > Date.now()
+    startsAt.getTime() > Date.now() && !isClosedDay
       ? await isSlotAvailable({ supabase: db, serviceId, startsAt })
-      : { available: false as const, reason: "In the past", endsAt: undefined }
+      : {
+          available: false as const,
+          reason: isClosedDay ? "Shop closed that day" : "In the past",
+          endsAt: undefined,
+        }
 
   if (!check.available || !check.endsAt) {
     console.warn(`[Agenda] Slot refused for ${contactId}:`, check.reason)
@@ -282,7 +332,7 @@ export async function applyBookingRequest(params: {
     await notifyOperator({
       contactId,
       channel,
-      text: `⚠️ *Cita sin registrar*\n\n👤 *${name}*\n${BOOKABLE_SERVICES[serviceId]} — ${describeLocalDateTime(localDateTime)}\nEl bot la confirmó al cliente pero no se pudo guardar. Agéndala a mano.`,
+      text: `⚠️ *Cita sin registrar*\n\n👤 *${name}*\n${BOOKABLE_SERVICES[serviceId]} — ${describeLocalDateTime(localDateTime, serviceId)}\nEl bot la confirmó al cliente pero no se pudo guardar. Agéndala a mano.`,
     })
     return { text: parsed.text, booked: false }
   }
@@ -291,8 +341,8 @@ export async function applyBookingRequest(params: {
   await notifyOperator({
     contactId,
     channel,
-    text: `📅 *Cita agendada por el bot*\n\n${BOOKABLE_SERVICES[serviceId]}\n🗓 ${describeLocalDateTime(localDateTime)}\n👤 *${name}*\n\n${REPLY_HINT}`,
-    push: `${BOOKABLE_SERVICES[serviceId]} — ${describeLocalDateTime(localDateTime)} — ${name}`,
+    text: `📅 *Cita agendada por el bot*\n\n${BOOKABLE_SERVICES[serviceId]}\n🗓 ${describeLocalDateTime(localDateTime, serviceId)}\n👤 *${name}*\n\n${REPLY_HINT}`,
+    push: `${BOOKABLE_SERVICES[serviceId]} — ${describeLocalDateTime(localDateTime, serviceId)} — ${name}`,
   })
   return { text: parsed.text, booked: true }
 }
