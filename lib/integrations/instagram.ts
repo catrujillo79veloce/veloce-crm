@@ -212,6 +212,8 @@ export interface ParsedInstagramMessage {
     kind: IGMediaKind
     /** IG/FB don't send mime — we infer from URL or default to a sensible guess. */
     mime: string
+    /** Caption of the shared reel/post, when the customer shared one. */
+    title?: string
   }
   /** Present when the user arrived from a Click-to-Instagram-Direct ad. */
   referral?: MessengerReferral
@@ -276,14 +278,20 @@ export function parseInstagramWebhook(
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function extractFirstAttachment(attachments: any[]):
-  | { url: string; kind: IGMediaKind; mime: string }
+  | { url: string; kind: IGMediaKind; mime: string; title?: string }
   | undefined {
   for (const att of attachments ?? []) {
     const url: string | undefined = att?.payload?.url
     if (!url) continue
     const kind = normalizeAttachmentKind(att.type)
     if (!kind) continue
-    return { url, kind, mime: inferMime(url, kind) }
+    // Shared reels and posts carry the post's caption as `title`.
+    const rawTitle = att?.payload?.title
+    const title =
+      typeof rawTitle === "string" && rawTitle.trim()
+        ? rawTitle.trim().slice(0, 1200)
+        : undefined
+    return { url, kind, mime: inferMime(url, kind), ...(title ? { title } : {}) }
   }
   return undefined
 }
@@ -298,8 +306,19 @@ function normalizeAttachmentKind(type: string | undefined): IGMediaKind | null {
       return "video"
     case "file":
       return "document"
+    // Shared reels (Instagram / Facebook): payload has title, url, video id.
+    case "ig_reel":
+    case "reel":
+      return "video"
+    // Shared posts and stories. `share` is the legacy name for `ig_post`.
+    // The stored kind is re-detected from the bytes, so a video post that
+    // arrives here still ends up as video.
     case "story_mention":
     case "share":
+    case "ig_post":
+    case "post":
+    case "ig_story":
+    case "story":
       return "image" // treat as image — payload.url is a snapshot
     default:
       return null

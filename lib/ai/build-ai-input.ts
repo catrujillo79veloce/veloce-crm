@@ -16,19 +16,101 @@ export interface BuildAIInputParams {
   transcription?: string | null
   visionCaption?: string | null
   mediaType?: string | null
+  /** Caption of a post/reel the customer shared (IG/FB `title`). */
+  sharedTitle?: string | null
 }
 
 export function buildAIInput(params: BuildAIInputParams): string | null {
   const { text, caption, transcription, visionCaption, mediaType } = params
+  const { sharedTitle } = params
   const parts: string[] = []
   if (text) parts.push(text)
   if (caption) parts.push(caption)
-  if (transcription) parts.push(`[Audio del cliente]: ${transcription}`)
+  // A reel or post the customer shared from Instagram/Facebook arrives with
+  // its caption. That text is usually OUR OWN post, so it tells the bot which
+  // product the customer is asking about.
+  if (sharedTitle) {
+    parts.push(
+      `[El cliente compartio una publicacion o reel. Texto de esa publicacion: "${sharedTitle}". Lo mas probable es que este preguntando por lo que se muestra ahi.]`
+    )
+  }
+  if (transcription) {
+    // For a video the audio track is whatever the reel says (or just music),
+    // not the customer talking.
+    parts.push(
+      mediaType === "video"
+        ? `[Video que envio el cliente. Esto es lo que se dice en el video; si no tiene sentido es solo musica, ignoralo]: ${transcription}`
+        : `[Audio del cliente]: ${transcription}`
+    )
+  }
   if (visionCaption) parts.push(`[Imagen que envio el cliente]: ${visionCaption}`)
   if (parts.length === 0 && mediaType) {
     parts.push(mediaPlaceholder(mediaType))
   }
   return parts.length ? parts.join("\n") : null
+}
+
+// ---------------------------------------------------------------------------
+// Conversation history
+// ---------------------------------------------------------------------------
+
+/** The columns of crm_interactions the history is built from. */
+export const HISTORY_COLUMNS =
+  "direction, body, media_type, media_caption, transcription, vision_caption, channel_message_id"
+
+export interface HistoryRow {
+  direction: string
+  body: string | null
+  media_type?: string | null
+  media_caption?: string | null
+  transcription?: string | null
+  vision_caption?: string | null
+  channel_message_id?: string | null
+}
+
+/**
+ * Turn stored interactions (newest first, as queried) into the chronological
+ * message list the model receives.
+ *
+ * History used to be built from `body` alone, which is empty for every voice
+ * note and photo — so a customer who gave their size and budget by audio was
+ * asked for them again one message later. Now each turn carries its
+ * transcription / image description too.
+ *
+ * `currentMessageId` drops the message being answered right now: it is
+ * already saved when history is read, and it is sent to the model separately.
+ */
+export function toConversationHistory(
+  rows: HistoryRow[],
+  currentMessageId?: string
+): { role: "user" | "assistant"; content: string }[] {
+  const history: { role: "user" | "assistant"; content: string }[] = []
+  for (const row of [...rows].reverse()) {
+    if (currentMessageId && row.channel_message_id === currentMessageId) continue
+
+    if (row.direction !== "inbound") {
+      if (row.body) history.push({ role: "assistant", content: row.body })
+      continue
+    }
+
+    const mediaCaption =
+      row.media_caption && row.media_caption !== row.body
+        ? row.media_caption
+        : null
+    const content =
+      buildAIInput({
+        text: row.body,
+        // A shared post's caption is stored in media_caption for video/image.
+        sharedTitle: mediaCaption,
+        transcription: row.transcription,
+        visionCaption: row.vision_caption,
+        // No mediaType fallback: the "ask them to describe it" placeholder is
+        // an instruction for the live turn, not something to replay.
+        mediaType: row.transcription ? row.media_type : null,
+      }) ?? (row.media_type ? `[El cliente envio un archivo: ${row.media_type}]` : null)
+    if (content) history.push({ role: "user", content })
+  }
+  return history
 }
 
 /**
@@ -41,10 +123,16 @@ export function buildAIInput(params: BuildAIInputParams): string | null {
  * la Orbea" produced no 🔥 and a notification with nothing in the body.
  */
 export function describeInbound(params: BuildAIInputParams): string {
-  const { text, caption, transcription, visionCaption, mediaType } = params
+  const { text, caption, transcription, visionCaption, mediaType, sharedTitle } =
+    params
   const parts: string[] = []
   if (text) parts.push(text)
   if (caption) parts.push(caption)
+  if (sharedTitle) {
+    parts.push(
+      `🔁 Compartió la publicación: "${sharedTitle.length > 140 ? sharedTitle.slice(0, 140) + "..." : sharedTitle}"`
+    )
+  }
   if (transcription) parts.push(`🎤 "${transcription}"`)
   if (visionCaption) parts.push(`📷 ${visionCaption}`)
   if (parts.length === 0) {

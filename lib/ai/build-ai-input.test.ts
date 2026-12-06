@@ -1,0 +1,113 @@
+// ---------------------------------------------------------------------------
+// Tests for what the bot is told about media, and for conversation history.
+//
+//   npm test
+// ---------------------------------------------------------------------------
+
+import { test } from "node:test"
+import assert from "node:assert/strict"
+
+import { buildAIInput, toConversationHistory } from "@/lib/ai/build-ai-input"
+import { extractFirstAttachment } from "@/lib/integrations/instagram"
+
+test("a shared reel reaches the bot with its caption", () => {
+  const input = buildAIInput({
+    text: "",
+    mediaType: "video",
+    sharedTitle: "¿Otra subida? La Orbea Oiz H30 es una doble suspensión",
+  })
+  assert.ok(input?.includes("compartio una publicacion o reel"))
+  assert.ok(input?.includes("Orbea Oiz H30"))
+  // The "I cannot see it" placeholder is only for videos we know nothing about.
+  assert.ok(!input?.includes("No puedes verlo"))
+})
+
+test("what is said in a video is not presented as the customer speaking", () => {
+  const input = buildAIInput({
+    mediaType: "video",
+    transcription: "la cera dura mas que el aceite",
+  })
+  assert.ok(input?.includes("Video que envio el cliente"))
+  assert.ok(!input?.includes("[Audio del cliente]"))
+  assert.ok(
+    buildAIInput({ mediaType: "audio", transcription: "hola" })?.includes(
+      "[Audio del cliente]: hola"
+    )
+  )
+})
+
+test("a video with nothing readable still gets the ask-them placeholder", () => {
+  assert.ok(buildAIInput({ mediaType: "video" })?.includes("No puedes verlo"))
+})
+
+test("history keeps what the customer said by voice note and by photo", () => {
+  // Rows arrive newest first, as the webhooks query them.
+  const history = toConversationHistory([
+    { direction: "inbound", body: "y en que colores?", channel_message_id: "m4" },
+    { direction: "outbound", body: "Te recomiendo la talla 53." },
+    {
+      direction: "inbound",
+      body: "",
+      media_type: "audio",
+      transcription: "mido 1,76 y tengo 20 millones",
+      channel_message_id: "m2",
+    },
+    {
+      direction: "inbound",
+      body: "",
+      media_type: "image",
+      vision_caption: "una Pinarello roja",
+      channel_message_id: "m1",
+    },
+  ])
+  assert.deepEqual(
+    history.map((h) => h.role),
+    ["user", "user", "assistant", "user"]
+  )
+  assert.ok(history[0].content.includes("una Pinarello roja"))
+  assert.ok(history[1].content.includes("mido 1,76 y tengo 20 millones"))
+  assert.equal(history[3].content, "y en que colores?")
+})
+
+test("the message being answered is not repeated in the history", () => {
+  const history = toConversationHistory(
+    [
+      { direction: "inbound", body: "precio?", channel_message_id: "now" },
+      { direction: "outbound", body: "Hola!" },
+    ],
+    "now"
+  )
+  assert.deepEqual(history, [{ role: "assistant", content: "Hola!" }])
+})
+
+test("media with no text at all leaves a short trace, not an instruction", () => {
+  const history = toConversationHistory([
+    { direction: "inbound", body: "", media_type: "video" },
+  ])
+  assert.deepEqual(history, [
+    { role: "user", content: "[El cliente envio un archivo: video]" },
+  ])
+})
+
+test("shared reels and posts are read, with their caption", () => {
+  const reel = extractFirstAttachment([
+    {
+      type: "ig_reel",
+      payload: { url: "https://cdn/x.mp4", title: " La Oiz H30 ", reel_video_id: "1" },
+    },
+  ])
+  assert.equal(reel?.kind, "video")
+  assert.equal(reel?.title, "La Oiz H30")
+
+  const post = extractFirstAttachment([
+    { type: "ig_post", payload: { url: "https://cdn/x.jpg", title: "Colnago V3" } },
+  ])
+  assert.equal(post?.kind, "image")
+  assert.equal(post?.title, "Colnago V3")
+
+  assert.equal(
+    extractFirstAttachment([{ type: "image", payload: { url: "https://cdn/a.jpg" } }])
+      ?.title,
+    undefined
+  )
+})

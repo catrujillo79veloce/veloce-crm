@@ -22,7 +22,12 @@ import { notifyAdminOfNewMessage, alertAdminSystemFailure } from "@/lib/ai/notif
 import { shouldAIReply } from "@/lib/ai/should-reply"
 import { transcribeAudio } from "@/lib/ai/transcribe"
 import { captionImage } from "@/lib/ai/vision"
-import { buildAIInput, describeInbound } from "@/lib/ai/build-ai-input"
+import {
+  buildAIInput,
+  describeInbound,
+  HISTORY_COLUMNS,
+  toConversationHistory,
+} from "@/lib/ai/build-ai-input"
 import { classifyIntent } from "@/lib/ai/classify-intent"
 import { applyIntentTag } from "@/lib/ai/apply-intent-tag"
 
@@ -228,7 +233,8 @@ async function processMessengerMessages(body: any) {
             mediaMime = stored.mime
             mediaType = stored.kind
 
-            if (stored.kind === "audio") {
+            // Audio: the voice note. Video: what is said in the shared reel.
+            if (stored.kind === "audio" || stored.kind === "video") {
               transcription = await transcribeAudio({
                 audioUrl: stored.url,
                 mime: stored.mime,
@@ -264,6 +270,7 @@ async function processMessengerMessages(body: any) {
             media_mime: mediaMime,
             transcription,
             vision_caption: visionCaption,
+            media_caption: media?.title ?? null,
             occurred_at: new Date(timestamp).toISOString(),
           })
         if (inboundInsertError) {
@@ -300,6 +307,7 @@ async function processMessengerMessages(body: any) {
           text,
           transcription,
           visionCaption,
+          sharedTitle: media?.title,
           mediaType,
         })
         const detection = detectHotMessage(alertText)
@@ -361,7 +369,7 @@ async function processMessengerMessages(body: any) {
         // --- Conversation history ---
         const { data: history } = await supabase
           .from("crm_interactions")
-          .select("direction, body")
+          .select(HISTORY_COLUMNS)
           .eq("contact_id", contactId)
           .eq("type", "facebook_message")
           .order("occurred_at", { ascending: false })
@@ -369,13 +377,10 @@ async function processMessengerMessages(body: any) {
 
         // Most RECENT 10, restored to chronological order (ascending+limit
         // returned the oldest 10, so the bot never saw recent turns).
-        const conversationHistory = [...(history ?? [])]
-          .reverse()
-          .filter((h) => h.body)
-          .map((h) => ({
-            role: (h.direction === "inbound" ? "user" : "assistant") as "user" | "assistant",
-            content: h.body as string,
-          }))
+        const conversationHistory = toConversationHistory(
+          history ?? [],
+          messageId
+        )
 
         // --- AI response (using media context when no text) ---
         const promptForAI = buildAIInput({
@@ -383,6 +388,7 @@ async function processMessengerMessages(body: any) {
           transcription,
           visionCaption,
           mediaType,
+          sharedTitle: media?.title,
         })
         if (!promptForAI) {
           continue

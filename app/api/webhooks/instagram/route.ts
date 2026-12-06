@@ -16,7 +16,12 @@ import { shouldAIReply } from "@/lib/ai/should-reply"
 import { downloadAndStore } from "@/lib/integrations/media-storage"
 import { transcribeAudio } from "@/lib/ai/transcribe"
 import { captionImage } from "@/lib/ai/vision"
-import { buildAIInput, describeInbound } from "@/lib/ai/build-ai-input"
+import {
+  buildAIInput,
+  describeInbound,
+  HISTORY_COLUMNS,
+  toConversationHistory,
+} from "@/lib/ai/build-ai-input"
 import { classifyIntent } from "@/lib/ai/classify-intent"
 import { applyIntentTag } from "@/lib/ai/apply-intent-tag"
 
@@ -195,7 +200,8 @@ async function processInstagramMessages(body: any) {
           mediaMime = stored.mime
           mediaType = stored.kind
 
-          if (stored.kind === "audio") {
+          // Audio: the voice note. Video: what is said in the shared reel.
+          if (stored.kind === "audio" || stored.kind === "video") {
             transcription = await transcribeAudio({
               audioUrl: stored.url,
               mime: stored.mime,
@@ -232,6 +238,7 @@ async function processInstagramMessages(body: any) {
           media_mime: mediaMime,
           transcription,
           vision_caption: visionCaption,
+          media_caption: msg.media?.title ?? null,
           occurred_at: new Date(msg.timestamp).toISOString(),
         })
       if (inboundInsertError) {
@@ -271,6 +278,7 @@ async function processInstagramMessages(body: any) {
         transcription,
         visionCaption,
         mediaType,
+        sharedTitle: msg.media?.title,
       })
       const detection = detectHotMessage(alertText)
       const contactName = `Instagram User ${msg.senderId.slice(-6)}`
@@ -325,7 +333,7 @@ async function processInstagramMessages(body: any) {
       // --- Get conversation history for context ---
       const { data: history } = await supabase
         .from("crm_interactions")
-        .select("direction, body")
+        .select(HISTORY_COLUMNS)
         .eq("contact_id", contactId)
         .eq("type", "instagram_message")
         .order("occurred_at", { ascending: false })
@@ -333,13 +341,10 @@ async function processInstagramMessages(body: any) {
 
       // Most RECENT 10, restored to chronological order (ascending+limit
       // returned the oldest 10, so the bot never saw recent turns).
-      const conversationHistory = [...(history ?? [])]
-        .reverse()
-        .filter((h) => h.body)
-        .map((h) => ({
-          role: (h.direction === "inbound" ? "user" : "assistant") as "user" | "assistant",
-          content: h.body as string,
-        }))
+      const conversationHistory = toConversationHistory(
+        history ?? [],
+        msg.messageId
+      )
 
       // --- Generate AI response (using media context when no text) ---
       const promptForAI = buildAIInput({
@@ -347,6 +352,7 @@ async function processInstagramMessages(body: any) {
         transcription,
         visionCaption,
         mediaType,
+        sharedTitle: msg.media?.title,
       })
       if (!promptForAI) {
         // Media we couldn't process and no text — skip the bot silently

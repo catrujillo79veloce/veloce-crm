@@ -25,7 +25,12 @@ import {
 } from "@/lib/integrations/media-storage"
 import { transcribeAudio } from "@/lib/ai/transcribe"
 import { captionImage } from "@/lib/ai/vision"
-import { buildAIInput, describeInbound } from "@/lib/ai/build-ai-input"
+import {
+  buildAIInput,
+  describeInbound,
+  HISTORY_COLUMNS,
+  toConversationHistory,
+} from "@/lib/ai/build-ai-input"
 import { classifyIntent } from "@/lib/ai/classify-intent"
 import { applyIntentTag } from "@/lib/ai/apply-intent-tag"
 
@@ -358,7 +363,7 @@ async function processAndReply(body: any) {
       // --- Get conversation history for context ---
       const { data: history } = await supabase
         .from("crm_interactions")
-        .select("direction, body")
+        .select(HISTORY_COLUMNS)
         .eq("contact_id", contactId)
         .eq("type", "whatsapp_message")
         .order("occurred_at", { ascending: false })
@@ -366,13 +371,10 @@ async function processAndReply(body: any) {
 
       // Fetch the most RECENT 10, then restore chronological order. (Ascending
       // + limit returned the oldest 10, so the bot never saw recent turns.)
-      const conversationHistory = [...(history ?? [])]
-        .reverse()
-        .filter((h) => h.body)
-        .map((h) => ({
-          role: (h.direction === "inbound" ? "user" : "assistant") as "user" | "assistant",
-          content: h.body as string,
-        }))
+      const conversationHistory = toConversationHistory(
+        history ?? [],
+        msg.messageId
+      )
 
       // --- Generate AI response ---
       // When the message is media-only, give the bot context from

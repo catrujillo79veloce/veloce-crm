@@ -7,6 +7,7 @@
 // ---------------------------------------------------------------------------
 
 const WHISPER_ENDPOINT = "https://api.openai.com/v1/audio/transcriptions"
+const MAX_UPLOAD_BYTES = 24 * 1024 * 1024
 
 interface TranscribeOptions {
   /** Public URL of the audio file (e.g. Supabase Storage). */
@@ -48,6 +49,14 @@ export async function transcribeAudio(
       return null
     }
     const audioBlob = await audioResp.blob()
+    // Whisper rejects uploads over 25 MB. Voice notes never get close; a long
+    // video can, and failing here is cheaper than a rejected upload.
+    if (audioBlob.size > MAX_UPLOAD_BYTES) {
+      console.warn(
+        `[Transcribe] Skipping ${Math.round(audioBlob.size / 1e6)} MB file (over Whisper's limit)`
+      )
+      return null
+    }
 
     // 2. Build multipart form with the audio + parameters
     const form = new FormData()
@@ -87,6 +96,8 @@ export async function transcribeAudio(
 }
 
 function pickExt(mime: string): string {
+  // Videos (shared reels): Whisper reads the audio track straight from the mp4.
+  if (mime.startsWith("video/")) return mime.includes("webm") ? ".webm" : ".mp4"
   if (mime.includes("ogg")) return ".ogg"
   if (mime.includes("mpeg")) return ".mp3"
   if (mime.includes("mp4")) return ".m4a"
