@@ -17,7 +17,7 @@ export function splitMessage(text: string, maxChars: number): string[] {
     let cut = window.lastIndexOf("\n\n")
     if (cut < maxChars * 0.3) cut = window.lastIndexOf("\n")
     if (cut < maxChars * 0.3) {
-      const m = [...window.matchAll(/[.!?]\s/g)].pop()
+      const m = Array.from(window.matchAll(/[.!?]\s/g)).pop()
       cut = m && m.index !== undefined ? m.index + 1 : -1
     }
     if (cut < maxChars * 0.3) cut = window.lastIndexOf(" ")
