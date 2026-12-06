@@ -249,3 +249,25 @@ export async function generateAgentResponse(
     return null
   }
 }
+
+/** What the bot answers when a silent conversation should be left alone. */
+export const NO_FOLLOWUP = "NO_SEGUIR"
+
+const FOLLOWUP_INSTRUCTION = `[Instruccion del sistema, NO es un mensaje del cliente. El cliente no ha vuelto a escribir desde tu ultimo mensaje, hace varias horas. Escribe UN solo mensaje corto de seguimiento, de maximo 2 oraciones, como lo haria un buen vendedor por WhatsApp:
+- Retoma lo ultimo que le intereso (el producto o servicio del que hablaban), sin repetir lo que ya le dijiste.
+- Aporta UNA cosa nueva y util del catalogo que no le hayas dicho (un dato del producto, que incluye Bike Fit gratis, el envio gratis, que se puede separar con el 30%, el test ride), o hazle facil el siguiente paso.
+- Cierra con una pregunta sencilla que se responda en una palabra.
+- Sin presionar, sin "solo queria saber si...", sin disculparte por escribir.
+- No uses la marca [ASESOR: ...] ni la marca [FOTO: ...] en este mensaje.
+Si NO tiene sentido insistir (el cliente se despidio, dijo que no le interesa, ya compro, ya agendo, ya quedo de pasar por la tienda, o solo falta que un asesor le confirme algo), responde EXACTAMENTE: ${NO_FOLLOWUP}]`
+
+/**
+ * Write a follow-up for a customer who stopped answering. Returns the text,
+ * NO_FOLLOWUP when the conversation should be left alone, or null on failure.
+ */
+export async function generateFollowupMessage(
+  conversationHistory: { role: "user" | "assistant"; content: string }[]
+): Promise<string | null> {
+  if (conversationHistory.length === 0) return NO_FOLLOWUP
+  return generateAgentResponse(FOLLOWUP_INSTRUCTION, conversationHistory)
+}
