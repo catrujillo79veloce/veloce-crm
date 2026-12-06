@@ -7,6 +7,7 @@ import {
   sendWhatsAppMedia,
 } from "@/lib/integrations/whatsapp"
 import { extractPhotoRequest, findProductPhoto } from "@/lib/ai/product-photo"
+import { applyBookingRequest } from "@/lib/ai/agenda"
 import {
   extractAdvisorRequest,
   sendAdvisorAlert,
@@ -430,7 +431,16 @@ async function processAndReply(body: any) {
           }).catch((e) => console.error("[WhatsApp] Advisor alert failed:", e))
         )
       }
-      const { text: rawReply, productName } = extractPhotoRequest(advisor.text)
+      // A chosen slot comes as [CITA: ...]: save it in the agenda before
+      // answering, so the customer is never confirmed a slot that was taken.
+      const booking = await applyBookingRequest({
+        supabase,
+        reply: advisor.text,
+        contactId,
+        contactName,
+        channel: "whatsapp",
+      })
+      const { text: rawReply, productName } = extractPhotoRequest(booking.text)
       const replyText = formatReplyForChannel(rawReply, "whatsapp")
       const photo = productName ? await findProductPhoto(productName) : null
       if (productName && !photo) {

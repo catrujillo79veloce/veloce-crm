@@ -25,6 +25,7 @@
 // ---------------------------------------------------------------------------
 
 import { HISTORY_COLUMNS, toConversationHistory } from "@/lib/ai/build-ai-input"
+import { extractBookingRequest } from "@/lib/ai/agenda"
 import { extractAdvisorRequest, isAdminPhone } from "@/lib/ai/escalation"
 import { formatReplyForChannel } from "@/lib/ai/format-reply"
 import { extractPhotoRequest } from "@/lib/ai/product-photo"
@@ -227,7 +228,9 @@ export async function runAutoFollowups(
     if (draft.includes(NO_FOLLOWUP)) return skip("nothing_to_add")
 
     // A follow-up is text only: strip any marker the model added anyway.
-    const withoutMarkers = extractPhotoRequest(extractAdvisorRequest(draft).text).text
+    const withoutMarkers = extractBookingRequest(
+      extractPhotoRequest(extractAdvisorRequest(draft).text).text
+    ).text
     const text = formatReplyForChannel(withoutMarkers, channel)
     if (!text) return skip("empty")
 

@@ -1,0 +1,85 @@
+// ---------------------------------------------------------------------------
+// Tests for the bot's agenda: dates, the [CITA: ...] marker, slot listing.
+//
+//   npm test
+// ---------------------------------------------------------------------------
+
+import { test } from "node:test"
+import assert from "node:assert/strict"
+
+import {
+  bogotaToday,
+  describeLocalDate,
+  extractBookingRequest,
+  formatSlotsByDay,
+  isSchedulingConversation,
+  parseLocalDateTime,
+} from "@/lib/ai/agenda"
+
+test("Colombia local time converts to the right UTC instant", () => {
+  assert.equal(
+    parseLocalDateTime("2026-12-09 10:00")?.toISOString(),
+    "2026-12-09T15:00:00.000Z"
+  )
+  // 8 PM in Colombia is already the next day in UTC.
+  assert.equal(
+    parseLocalDateTime("2026-12-09 20:30")?.toISOString(),
+    "2026-12-10T01:30:00.000Z"
+  )
+  assert.equal(parseLocalDateTime("manana a las 10"), null)
+  assert.equal(parseLocalDateTime("2026-13-09 10:00"), null)
+})
+
+test("today is Colombia's date, not UTC's", () => {
+  // 9 PM on Dec 6 in Colombia is already Dec 7 in UTC.
+  assert.equal(bogotaToday(new Date("2026-12-07T02:00:00Z")), "2026-12-06")
+  assert.equal(describeLocalDate("2026-12-07"), "lunes 7 de diciembre")
+})
+
+test("a chosen slot is read from the marker and removed from the text", () => {
+  const out = extractBookingRequest(
+    "Listo Juan, te espero el miercoles a las 10 🙌\n[CITA: bike_fit_retul | 2026-12-09 10:00 | Juan Perez]"
+  )
+  assert.equal(out.text, "Listo Juan, te espero el miercoles a las 10 🙌")
+  assert.deepEqual(out.request, {
+    serviceId: "bike_fit_retul",
+    localDateTime: "2026-12-09 10:00",
+    customerName: "Juan Perez",
+  })
+  assert.equal(out.malformed, false)
+})
+
+test("no marker, no booking", () => {
+  const out = extractBookingRequest("Tengo cupo el miercoles a las 10 o a las 11:30.")
+  assert.equal(out.request, null)
+  assert.equal(out.malformed, false)
+})
+
+test("an unknown service or unreadable time is flagged, never booked", () => {
+  for (const bad of [
+    "[CITA: masajes | 2026-12-09 10:00 | Ana]",
+    "[CITA: bike_fit_retul | el miercoles | Ana]",
+    "[CITA: ]",
+  ]) {
+    const out = extractBookingRequest(`Listo!\n${bad}`)
+    assert.equal(out.request, null)
+    assert.equal(out.malformed, true)
+    assert.equal(out.text, "Listo!")
+  }
+})
+
+test("slots are listed one line per day", () => {
+  assert.deepEqual(
+    formatSlotsByDay(["2026-12-07T10:00", "2026-12-07T11:30", "2026-12-09T10:00"]),
+    [
+      "  lunes 7 de diciembre (2026-12-07): 10:00, 11:30",
+      "  miercoles 9 de diciembre (2026-12-09): 10:00",
+    ]
+  )
+})
+
+test("the agenda is only loaded for scheduling conversations", () => {
+  assert.equal(isSchedulingConversation("quiero agendar un bike fit"), true)
+  assert.equal(isSchedulingConversation("¿Puedo pasar el sábado?"), true)
+  assert.equal(isSchedulingConversation("precio de la oiz h30"), false)
+})

@@ -2,6 +2,7 @@ import Anthropic from "@anthropic-ai/sdk"
 import { getCatalogBlock } from "./catalog-context"
 import { getCampaignsBlock } from "./campaigns"
 import { getPaymentBlock } from "./payments"
+import { getAgendaBlock } from "./agenda"
 import { CHAT_MODEL } from "./models"
 
 const VELOCE_SYSTEM_PROMPT = `Eres el asistente virtual de Veloce, una tienda de bicicletas premium ubicada en Medellin, Colombia. Eres amigable, experto en ciclismo, y tu objetivo es VENDER. Manejas objeciones con habilidad y siempre buscas cerrar la venta o agendar una visita a la tienda.
@@ -164,7 +165,7 @@ Cliente: "Esta muy cara, no tienes algo mas economico?"
 Tu: "Te entiendo! Si buscas iniciar en ruta, te muestro opciones segun tu presupuesto. Cuanto tienes pensado invertir? Asi te recomiendo la mejor bici para ti. Tambien puedes separarla con abono y pagarla en partes 😉"
 
 Cliente: "Quiero un bike fit"
-Tu: "Excelente decision! 🙌 El Bike Fit Retul 3D es captura de movimiento 3D con 16 sensores, dura ~1h15 y mejora tu comodidad, eficiencia y previene lesiones. Que dia te queda bien? Un asesor te confirma el horario."
+Tu: "Excelente decision! 🙌 El Bike Fit Retul 3D es captura de movimiento 3D con 16 sensores, dura ~1h15 y mejora tu comodidad, eficiencia y previene lesiones. Tengo cupo (dos o tres horarios tomados de la AGENDA DISPONIBLE). Cual te sirve, y a nombre de quien la dejo?" (si la AGENDA DISPONIBLE no aparece: "Que dia te queda bien? Un asesor te confirma el horario.")
 
 Cliente: "Me interesa la Colnago pero no tengo todo ahora"
 Tu: "Tranquilo! La Colnago V3 Di2 esta en OFERTA. Te la puedo separar con un abono del 30% y tienes 8 dias para completar el pago. Quieres que la apartemos a tu nombre?"
@@ -214,13 +215,16 @@ export async function generateAgentResponse(
       .slice(-6)
       .map((m) => m.content)
       .join("\n")
-    const [catalogBlock, campaignsBlock, paymentBlock] = await Promise.all([
-      getCatalogBlock(conversationText),
-      getCampaignsBlock(),
-      getPaymentBlock(),
-    ])
+    const [catalogBlock, campaignsBlock, paymentBlock, agendaBlock] =
+      await Promise.all([
+        getCatalogBlock(conversationText),
+        getCampaignsBlock(),
+        getPaymentBlock(),
+        getAgendaBlock(conversationText),
+      ])
     const systemPrompt = [
       VELOCE_SYSTEM_PROMPT,
+      agendaBlock,
       paymentBlock,
       campaignsBlock,
       catalogBlock,
@@ -258,7 +262,7 @@ const FOLLOWUP_INSTRUCTION = `[Instruccion del sistema, NO es un mensaje del cli
 - Aporta UNA cosa nueva y util del catalogo que no le hayas dicho (un dato del producto, que incluye Bike Fit gratis, el envio gratis, que se puede separar con el 30%, el test ride), o hazle facil el siguiente paso.
 - Cierra con una pregunta sencilla que se responda en una palabra.
 - Sin presionar, sin "solo queria saber si...", sin disculparte por escribir.
-- No uses la marca [ASESOR: ...] ni la marca [FOTO: ...] en este mensaje.
+- No uses la marca [ASESOR: ...], ni la marca [FOTO: ...], ni la marca [CITA: ...] en este mensaje.
 Si NO tiene sentido insistir (el cliente se despidio, dijo que no le interesa, ya compro, ya agendo, ya quedo de pasar por la tienda, o solo falta que un asesor le confirme algo), responde EXACTAMENTE: ${NO_FOLLOWUP}]`
 
 /**

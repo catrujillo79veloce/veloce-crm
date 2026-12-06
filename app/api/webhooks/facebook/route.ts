@@ -8,6 +8,7 @@ import {
   sendFacebookMedia,
 } from "@/lib/integrations/facebook"
 import { extractPhotoRequest, findProductPhoto } from "@/lib/ai/product-photo"
+import { applyBookingRequest } from "@/lib/ai/agenda"
 import { extractAdvisorRequest, sendAdvisorAlert } from "@/lib/ai/escalation"
 import { formatReplyForChannel } from "@/lib/ai/format-reply"
 import {
@@ -433,7 +434,16 @@ async function processMessengerMessages(body: any) {
             }).catch((e) => console.error("[Messenger] Advisor alert failed:", e))
           )
         }
-        const { text: rawReply, productName } = extractPhotoRequest(advisor.text)
+        // A chosen slot comes as [CITA: ...]: save it in the agenda before
+        // answering, so the customer is never confirmed a slot that was taken.
+        const booking = await applyBookingRequest({
+          supabase,
+          reply: advisor.text,
+          contactId,
+          contactName,
+          channel: "facebook",
+        })
+        const { text: rawReply, productName } = extractPhotoRequest(booking.text)
         const replyText = formatReplyForChannel(rawReply, "messenger")
         const photo = productName ? await findProductPhoto(productName) : null
         if (productName && !photo) {
