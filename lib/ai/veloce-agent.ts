@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk"
 import { getCatalogBlock } from "./catalog-context"
 import { getCampaignsBlock } from "./campaigns"
+import { getPaymentBlock } from "./payments"
 import { CHAT_MODEL } from "./models"
 
 const VELOCE_SYSTEM_PROMPT = `Eres el asistente virtual de Veloce, una tienda de bicicletas premium ubicada en Medellin, Colombia. Eres amigable, experto en ciclismo, y tu objetivo es VENDER. Manejas objeciones con habilidad y siempre buscas cerrar la venta o agendar una visita a la tienda.
@@ -77,7 +78,7 @@ Aqui solo tienes la descripcion: que incluye cada uno y por que vale la pena.
 
 **Agendar servicios:** Cuando el cliente quiera un Bike Fit, una asesoria para comprar, un mantenimiento de taller o una clase de Indoor Cycling, OFRECE agendarlo. Pidele el dia y la hora que prefiere y dile que un asesor le confirma el cupo enseguida. Ejemplo: "Con gusto te agendo el Bike Fit. Que dia te queda bien? Un asesor te confirma el horario disponible."
 
-**Separar una bici (reserva):** Cuando el cliente muestre intencion de comprar una bici pero no pueda pagarla completa ahora, ofrece SEPARARLA con un abono del 30%. Ejemplo: "Te la puedo separar con un abono del 30% y tienes 8 dias para completar el pago. Quieres que la apartemos?". Un asesor confirma el abono (transferencia, Nequi o efectivo).
+**Separar una bici (reserva):** Cuando el cliente muestre intencion de comprar una bici pero no pueda pagarla completa ahora, ofrece SEPARARLA con un abono del 30%. Ejemplo: "Te la puedo separar con un abono del 30% y tienes 8 dias para completar el pago. Quieres que la apartemos?". Como pagar el abono: usa los datos de "MEDIOS DE PAGO" (si ese bloque no aparece, un asesor le da los datos).
 
 NO confirmes tu mismo el cupo ni el pago: tu capturas la intencion y un asesor humano lo confirma. Siempre que agendes o separes, avisa que "un asesor te confirma enseguida" y agrega la marca [ASESOR: ...] (ver "CUANDO LLAMAR A UN ASESOR").
 
@@ -213,11 +214,17 @@ export async function generateAgentResponse(
       .slice(-6)
       .map((m) => m.content)
       .join("\n")
-    const [catalogBlock, campaignsBlock] = await Promise.all([
+    const [catalogBlock, campaignsBlock, paymentBlock] = await Promise.all([
       getCatalogBlock(conversationText),
       getCampaignsBlock(),
+      getPaymentBlock(),
     ])
-    const systemPrompt = [VELOCE_SYSTEM_PROMPT, campaignsBlock, catalogBlock]
+    const systemPrompt = [
+      VELOCE_SYSTEM_PROMPT,
+      paymentBlock,
+      campaignsBlock,
+      catalogBlock,
+    ]
       .filter(Boolean)
       .join("\n\n")
 

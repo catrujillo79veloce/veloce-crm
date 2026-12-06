@@ -51,3 +51,17 @@ test("campaign settings are validated before reaching the prompt", () => {
   assert.equal(formatCampaignsBlock([]), "")
   assert.ok(formatCampaignsBlock(campaigns).includes("- Orbea Oiz H30: Reel de MTB"))
 })
+
+test("payment lines are validated and the block carries the safety rules", async () => {
+  const { formatPaymentBlock, normalizePaymentLines } = await import(
+    "@/lib/ai/payments"
+  )
+  const lines = normalizePaymentLines(["  Cuenta  de ahorros X 123 ", "", 7, "Llave @abc"])
+  assert.deepEqual(lines, ["Cuenta de ahorros X 123", "Llave @abc"])
+  assert.equal(normalizePaymentLines("x").length, 0)
+  assert.equal(formatPaymentBlock([]), "")
+  const block = formatPaymentBlock(lines)
+  assert.ok(block.includes("- Cuenta de ahorros X 123"))
+  assert.ok(block.includes("NUNCA des otra cuenta"))
+  assert.ok(block.includes("nunca digas que el pago fue recibido"))
+})
