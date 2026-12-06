@@ -14,6 +14,9 @@ import {
   FileText,
   StickyNote,
   AtSign,
+  Mic,
+  Square,
+  Trash2,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import CannedResponsesPicker from "./CannedResponsesPicker"
@@ -22,6 +25,14 @@ import EmojiPicker from "./EmojiPicker"
 import MentionPicker, { type MentionablePerson } from "./MentionPicker"
 import { Package, Smile } from "lucide-react"
 import { addInternalNote } from "@/app/actions/conversations"
+import {
+  pickVoiceMime,
+  baseMime,
+  voiceFilename,
+  formatDuration,
+} from "@/lib/inbox/voice-recording"
+
+const MAX_VOICE_SECONDS = 300
 import type {
   CannedResponse,
   Contact,
@@ -101,6 +112,12 @@ export default function MessageComposer({
   } | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const [recording, setRecording] = useState(false)
+  const [recordSeconds, setRecordSeconds] = useState(0)
+  const recorderRef = useRef<MediaRecorder | null>(null)
+  const recordChunksRef = useRef<Blob[]>([])
+  const recordCancelledRef = useRef(false)
+  const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
   const channel = CHANNEL_CONFIG[channelType] ?? CHANNEL_CONFIG.whatsapp_message
   const ChannelIcon = channel.icon
@@ -202,6 +219,129 @@ export default function MessageComposer({
     },
     [contact.id]
   )
+
+  // -------------------------------------------------------------------------
+  // Voice note recording
+  // -------------------------------------------------------------------------
+
+  const uploadVoiceNote = useCallback(
+    async (blob: Blob, mime: string) => {
+      setUploading(true)
+      try {
+        const type = baseMime(mime)
+        const file = new File([blob], voiceFilename(type), { type })
+        const fd = new FormData()
+        fd.append("file", file)
+        fd.append("contactId", contact.id)
+        const resp = await fetch("/api/media/upload", { method: "POST", body: fd })
+        const data = await resp.json()
+        if (!resp.ok) {
+          setError(data.error || "Error subiendo la nota de voz")
+        } else {
+          setAttachment({
+            url: data.url,
+            mime: type,
+            kind: "audio",
+            filename: data.filename,
+          })
+        }
+      } catch {
+        setError("Error subiendo la nota de voz")
+      } finally {
+        setUploading(false)
+      }
+    },
+    [contact.id]
+  )
+
+  const stopRecordTimer = useCallback(() => {
+    if (recordTimerRef.current) {
+      clearInterval(recordTimerRef.current)
+      recordTimerRef.current = null
+    }
+  }, [])
+
+  const startRecording = useCallback(async () => {
+    setError("")
+    if (
+      typeof window === "undefined" ||
+      typeof MediaRecorder === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia
+    ) {
+      setError("Este navegador no permite grabar audio. Adjunta el audio con el clip.")
+      return
+    }
+    const mime = pickVoiceMime((m) => MediaRecorder.isTypeSupported(m))
+    if (!mime) {
+      setError(
+        "Este navegador graba en un formato que WhatsApp no recibe. Actualiza el navegador o usa Safari / Chrome reciente."
+      )
+      return
+    }
+    let stream: MediaStream
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    } catch {
+      setError("No hay permiso para usar el micrófono. Actívalo en el navegador e intenta de nuevo.")
+      return
+    }
+    try {
+      const recorder = new MediaRecorder(stream, { mimeType: mime })
+      recordChunksRef.current = []
+      recordCancelledRef.current = false
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) recordChunksRef.current.push(ev.data)
+      }
+      recorder.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop())
+        stopRecordTimer()
+        setRecording(false)
+        recorderRef.current = null
+        const chunks = recordChunksRef.current
+        recordChunksRef.current = []
+        if (recordCancelledRef.current) return
+        const blob = new Blob(chunks, { type: baseMime(mime) })
+        if (blob.size === 0) {
+          setError("No se grabó audio. Intenta de nuevo.")
+          return
+        }
+        void uploadVoiceNote(blob, mime)
+      }
+      recorderRef.current = recorder
+      recorder.start()
+      setRecordSeconds(0)
+      setRecording(true)
+      const startedAt = Date.now()
+      recordTimerRef.current = setInterval(() => {
+        const secs = Math.floor((Date.now() - startedAt) / 1000)
+        setRecordSeconds(secs)
+        if (secs >= MAX_VOICE_SECONDS && recorderRef.current?.state === "recording") {
+          recorderRef.current.stop()
+        }
+      }, 250)
+    } catch {
+      stream.getTracks().forEach((t) => t.stop())
+      setError("No se pudo iniciar la grabación.")
+    }
+  }, [stopRecordTimer, uploadVoiceNote])
+
+  const finishRecording = useCallback((cancel: boolean) => {
+    const recorder = recorderRef.current
+    if (!recorder || recorder.state === "inactive") return
+    recordCancelledRef.current = cancel
+    recorder.stop()
+  }, [])
+
+  // Stop the microphone if the composer unmounts or the contact changes.
+  useEffect(() => {
+    return () => {
+      const recorder = recorderRef.current
+      if (recorder && recorder.state !== "inactive") {
+        recordCancelledRef.current = true
+        recorder.stop()
+      }
+    }
+  }, [contact.id])
 
   // -------------------------------------------------------------------------
   // Mention autocomplete
@@ -512,14 +652,23 @@ export default function MessageComposer({
                   alt={attachment.filename}
                   className="w-10 h-10 rounded object-cover flex-shrink-0"
                 />
+              ) : attachment.kind === "audio" ? (
+                <audio
+                  src={attachment.url}
+                  controls
+                  preload="metadata"
+                  className="h-9 flex-1 min-w-0"
+                />
               ) : (
                 <div className="w-10 h-10 rounded bg-gray-200 flex items-center justify-center flex-shrink-0">
                   <FileText className="w-5 h-5 text-gray-500" />
                 </div>
               )}
-              <span className="text-xs text-gray-700 truncate flex-1">
-                {attachment.filename}
-              </span>
+              {attachment.kind !== "audio" && (
+                <span className="text-xs text-gray-700 truncate flex-1">
+                  {attachment.filename}
+                </span>
+              )}
               <button
                 type="button"
                 onClick={() => setAttachment(null)}
@@ -577,6 +726,45 @@ export default function MessageComposer({
             >
               <Paperclip className="w-4 h-4" />
             </button>
+
+            {recording ? (
+              <div className="flex-shrink-0 h-9 flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-1.5">
+                <button
+                  type="button"
+                  onClick={() => finishRecording(true)}
+                  title="Descartar grabación"
+                  className="w-7 h-7 rounded-md flex items-center justify-center text-gray-500 hover:bg-white hover:text-red-600"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+                <span className="flex items-center gap-1.5 text-xs font-medium text-red-700 tabular-nums">
+                  <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
+                  {formatDuration(recordSeconds)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => finishRecording(false)}
+                  title="Terminar grabación"
+                  className="w-7 h-7 rounded-md flex items-center justify-center bg-red-500 text-white hover:bg-red-600"
+                >
+                  <Square className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={startRecording}
+                disabled={uploading || sending || !!attachment}
+                title="Grabar nota de voz"
+                className={cn(
+                  "flex-shrink-0 w-9 h-9 rounded-lg flex items-center justify-center transition-colors border",
+                  "bg-white border-gray-200 text-gray-500 hover:bg-gray-50 hover:text-veloce-600",
+                  (uploading || sending || !!attachment) && "opacity-50 cursor-not-allowed"
+                )}
+              >
+                <Mic className="w-4 h-4" />
+              </button>
+            )}
 
             <button
               type="button"
