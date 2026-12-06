@@ -6,6 +6,10 @@
 // the bot can quote REAL prices and availability instead of deferring every
 // product question to a human.
 //
+// Each product also carries its description (specs, size chart, price
+// conditions) on a "Detalle:" line, so the bot can answer "que grupo trae?"
+// instead of deferring to a human.
+//
 // The catalog is small (~10-30 products), so we inject all of it rather than
 // doing keyword retrieval. A 60-second in-memory cache avoids hitting the DB
 // on every inbound message during a busy conversation burst.
@@ -23,6 +27,25 @@ let cache: CatalogCacheEntry | null = null
 const CACHE_TTL_MS = 60_000
 /** The shop's own name, lowercase — it is never a manufacturer. */
 const SHOP_BRAND = "veloce"
+/**
+ * Cap per product so one very long description cannot bloat every request.
+ * The longest today is ~640 chars (a full spec sheet plus size chart).
+ */
+const MAX_DESCRIPTION_CHARS = 900
+
+/** Collapse a multi-line description into one prompt-friendly line. */
+export function formatDescription(raw: string | null | undefined): string {
+  if (!raw) return ""
+  const oneLine = raw
+    .replace(/[•·]/g, " ")
+    .split(/\r?\n+/)
+    .map((l) => l.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join("; ")
+    .replace(/:;/g, ":")
+  if (oneLine.length <= MAX_DESCRIPTION_CHARS) return oneLine
+  return oneLine.slice(0, MAX_DESCRIPTION_CHARS).trimEnd() + "…"
+}
 
 function fmtCop(n: number): string {
   return "$" + Math.round(n).toLocaleString("es-CO")
@@ -50,7 +73,7 @@ export async function getCatalogBlock(): Promise<string> {
     const { data, error } = await supabase
       .from("crm_products")
       .select(
-        "name, brand, category, price, sale_price, in_stock, stock_quantity, sizes, image_url"
+        "name, brand, category, description, price, sale_price, in_stock, stock_quantity, sizes, image_url"
       )
       .eq("is_active", true)
       .order("category", { ascending: true })
@@ -92,7 +115,9 @@ export async function getCatalogBlock(): Promise<string> {
       const photo = isSendablePhotoUrl(p.image_url as string | null)
         ? " | FOTO disponible"
         : ""
-      return `- [${cat}] ${brand}${name} — ${priceStr} (${stock})${sizes}${photo}`
+      const description = formatDescription(p.description as string | null)
+      const detail = description ? `\n  Detalle: ${description}` : ""
+      return `- [${cat}] ${brand}${name} — ${priceStr} (${stock})${sizes}${photo}${detail}`
     })
 
     const block = `## CATALOGO ACTUAL (precios reales, usa SIEMPRE estos datos)\n${lines.join("\n")}`

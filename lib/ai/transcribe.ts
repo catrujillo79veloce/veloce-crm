@@ -21,7 +21,7 @@ interface TranscribeOptions {
 
 const DEFAULT_PROMPT =
   "Esta es una nota de voz para Veloce, una tienda de bicicletas en Medellin. " +
-  "Marcas frecuentes: Orbea, BMC, Cervelo, Chapter 2, GW, Shimano, SRAM, " +
+  "Marcas frecuentes: Orbea, Colnago, Pinarello, Wilier, Chapter 2, Giant, GW, Kask, KOO, Shimano, SRAM, Campagnolo, " +
   "Wahoo, Pirelli, Maxxis. Servicios: mantenimiento, bike fit, taller, " +
   "entrenamiento indoor cycling, Zwift."
 
