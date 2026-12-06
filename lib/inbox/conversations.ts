@@ -21,69 +21,32 @@ import type { Contact, Interaction } from "@/lib/types"
 export type { ConversationSummary }
 export { INBOX_MESSAGE_TYPES, isUnread }
 
-const CONTACT_FIELDS = `
-  id, first_name, last_name, email, phone, whatsapp_phone,
-  facebook_id, instagram_id, source, avatar_url, status,
-  ai_enabled, ai_paused_at, assigned_to, inbox_read_at
-`
-
 /**
- * Most recent messaging interaction per contact, newest conversation first.
- *
- * `limit` caps how many raw interactions we scan. 200 rows only covered a few
- * days of traffic, so older conversations silently vanished from the inbox;
- * 2000 covers months at current volume while staying a single cheap query.
+ * Most recent messaging interaction per contact, newest conversation first,
+ * with its unread count — computed in SQL (crm_inbox_conversations) so the
+ * browser receives one row per conversation instead of thousands of messages.
  */
 export async function getConversations(
-  limit = 2000
+  limit = 500
 ): Promise<ConversationSummary[]> {
   const supabase = createServerSupabaseClient()
 
-  const { data: interactions, error } = await supabase
-    .from("crm_interactions")
-    .select(
-      `
-      *,
-      contact:crm_contacts!crm_interactions_contact_id_fkey(${CONTACT_FIELDS})
-    `
-    )
-    .in("type", INBOX_MESSAGE_TYPES as unknown as string[])
-    .order("occurred_at", { ascending: false })
-    .limit(limit)
+  const { data, error } = await supabase.rpc("crm_inbox_conversations", {
+    p_limit: limit,
+  })
 
   if (error) {
     console.error("[Inbox] getConversations error:", error)
     return []
   }
 
-  // Group by contact, keeping only the most recent interaction per contact.
-  const contactMap = new Map<string, ConversationSummary>()
-
-  for (const row of interactions ?? []) {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const contact = (row as any).contact as Contact | null
-    if (!contact) continue
-
-    if (!contactMap.has(contact.id)) {
-      contactMap.set(contact.id, {
-        contact,
-        lastInteraction: {
-          ...row,
-          contact: undefined,
-        } as unknown as Interaction,
-        unreadCount: 0,
-      })
-    }
-
-    const summary = contactMap.get(contact.id)!
-    if (isUnread(row as unknown as Interaction, contact.inbox_read_at)) {
-      summary.unreadCount++
-    }
-  }
-
-  return Array.from(contactMap.values()).sort(
-    (a, b) =>
-      new Date(b.lastInteraction.occurred_at).getTime() -
-      new Date(a.lastInteraction.occurred_at).getTime()
-  )
+  return ((data ?? []) as {
+    contact: Contact
+    last_interaction: Interaction
+    unread_count: number
+  }[]).map((row) => ({
+    contact: row.contact,
+    lastInteraction: row.last_interaction,
+    unreadCount: row.unread_count ?? 0,
+  }))
 }

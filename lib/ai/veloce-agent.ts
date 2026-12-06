@@ -225,15 +225,20 @@ export async function generateAgentResponse(
         getPaymentBlock(),
         getAgendaBlock(conversationText),
       ])
-    const systemPrompt = [
-      VELOCE_SYSTEM_PROMPT,
-      agendaBlock,
-      paymentBlock,
-      campaignsBlock,
-      catalogBlock,
-    ]
+    // Two blocks so the stable part (rules, payments, campaigns) is cached by
+    // the API between replies; the agenda and catalog change per conversation.
+    const stablePrompt = [VELOCE_SYSTEM_PROMPT, paymentBlock, campaignsBlock]
       .filter(Boolean)
       .join("\n\n")
+    const livePrompt = [agendaBlock, catalogBlock].filter(Boolean).join("\n\n")
+    const systemPrompt = [
+      {
+        type: "text" as const,
+        text: stablePrompt,
+        cache_control: { type: "ephemeral" as const },
+      },
+      ...(livePrompt ? [{ type: "text" as const, text: livePrompt }] : []),
+    ]
 
     const response = await anthropic.messages.create({
       model: CHAT_MODEL,
