@@ -1,0 +1,115 @@
+# CRM de Veloce — contexto para trabajar en este repositorio
+
+Estado al 7 de diciembre de 2026. Este archivo resume qué hace el sistema, qué se
+cambió el 5-6 de diciembre y qué está pendiente. `ESTADO_Y_PLAN.md` (abril) e
+`INFORME_AUDITORIA_2026-08-14.md` son históricos: si contradicen esto, vale esto.
+
+No escribir aquí ni en ningún archivo del repositorio llaves, tokens, datos de
+pago ni teléfonos personales. El repositorio es público mientras no se cambie.
+
+## Reglas de trabajo con Carlos (dueño de Veloce)
+
+- Hablarle en español, corto y sin jerga técnica. Usa mucho la voz y el celular.
+- **Publicar a producción solo con su sí expreso.** Subir a `main` despliega en
+  producción (Vercel, ~2 minutos). Flujo: rama → pruebas → vista previa de Vercel
+  compilada → preguntarle → fast-forward a `main`.
+- Cambios en la base de datos de producción: solo aditivos sin preguntar
+  (funciones, índices); cualquier cambio de datos o de reglas, preguntarle.
+- No manejar llaves ni contraseñas por él: se le guía paso a paso.
+- En textos públicos no poner su nombre; al describir el centro de entrenamiento
+  no mencionar la marca del simulador.
+- Antes de publicar: `npx tsc --noEmit` y `npm test` (72 pruebas, `tsx --test`).
+  `next build` local falla por las fuentes de Google sin red; confiar en la
+  vista previa de Vercel.
+
+## Qué es
+
+Next.js 14.2.35 (App Router) + Supabase (proyecto `veloce-cycling`, compartido
+con la app de entrenamiento, proyecto Vercel `veloce-cycling`) + Vercel (proyecto
+`veloce-crm`, dominio `crm.bicicletasveloce.com`). Bandeja de WhatsApp, Instagram
+y Messenger, contactos, leads, agenda y un bot de ventas (Anthropic, modelo en
+`lib/ai/veloce-agent.ts`; transcripción con Whisper).
+
+## Cómo funciona el bot hoy
+
+Entrada: `app/api/webhooks/{whatsapp,instagram,facebook}/route.ts`. Guardan el
+mensaje, transcriben audios / describen fotos, pasan el filtro
+`shouldAIReply` y llaman a `generateAgentResponse`.
+
+El prompt se arma con (`lib/ai/`):
+- `veloce-agent.ts`: manual fijo (marcas, horarios, reglas de venta, comunidad).
+- `web-catalog.ts` + `catalog-context.ts`: productos y precios leídos en vivo de
+  `bicicletasveloce.com` (lista `const productos` en el HTML; caché 10 min) más
+  los servicios de `crm_products`.
+- `campaigns.ts`: anuncios de Meta activos (`crm_app_settings.active_campaigns`).
+  Una tarea programada semanal (lunes) los actualiza; "activo" = con impresiones
+  en los últimos 3 días, no solo estado ACTIVE.
+- `payments.ts`: medios de pago (`crm_app_settings.payment_info`). No hay Nequi.
+  Los datos viven en la base, no en el código.
+- `agenda.ts`: cupos reales de la agenda (`crm_appointment_services`,
+  `crm_appointments`, días cerrados en `agenda_closed_dates`).
+
+Marcas que el bot escribe y el sistema quita antes de enviar:
+`[FOTO: producto]`, `[ASESOR: motivo]` (avisa al operador por WhatsApp),
+`[CITA: servicio | fecha hora | nombre]` (crea la cita en la agenda).
+
+Otras piezas:
+- `escalation.ts`: el operador puede contestar un aviso deslizando en WhatsApp y
+  la respuesta le llega al cliente (`crm_admin_alerts`).
+- `auto-followup.ts`: seguimiento automático 9 AM y ~6 PM (crons en
+  `vercel.json`). Solo si el bot escribió de último y el cliente lleva 8–23 h en
+  silencio; nunca si una persona escribió de último. Interruptor:
+  `crm_app_settings.followup_messages_enabled`.
+- `should-reply.ts`: si alguien del equipo escribe desde el CRM, el bot se pausa
+  **30 minutos** con ese cliente (el reloj se reinicia con cada mensaje humano).
+  El interruptor manual de la bandeja lo apaga sin límite (sin `ai_paused_at`).
+- `reply-guards.ts`: transcribe los audios que envía el equipo para que el bot
+  los lea; si el cliente manda varios mensajes seguidos, solo responde la
+  ejecución del más reciente.
+- `lib/integrations/split-message.ts`: Instagram rechaza textos de más de 1.000
+  caracteres (Messenger 2.000); las respuestas largas se parten en varias.
+- Bandeja: `lib/inbox/conversations.ts` usa las funciones SQL
+  `crm_inbox_conversations` y `crm_inbox_unread_count` (migración 007).
+- Notas de voz desde la bandeja: `components/inbox/MessageComposer.tsx` +
+  `lib/inbox/voice-recording.ts` (graba mp4/AAC u ogg/opus; webm no sirve para
+  WhatsApp).
+
+## Pendientes, en orden
+
+1. **Seguridad (lo hace Carlos, guiado):** rotar la llave de servicio de
+   Supabase — estuvo escrita en `scripts/setup-db.mjs` (ya borrado, pero sigue en
+   el historial de git). Orden seguro: generar la nueva sin revocar la vieja →
+   actualizar variables en Vercel de `veloce-crm` y `veloce-cycling` (revisar
+   también taller y contable) → redesplegar y probar → revocar la vieja. Después,
+   volver privado el repositorio en GitHub.
+2. **Número único de WhatsApp (coexistencia):** rama `telnyx-coexistencia`, sin
+   publicar. Falta que Carlos abra la cuenta en Telnyx, confirme que acepta
+   Colombia y ponga `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`,
+   `TELNYX_WHATSAPP_NUMBER` en Vercel. La rama está atrás de `main`: hay que
+   ponerla al día antes de publicar.
+3. **Estabilidad, parte delicada:** guardar el mensaje entrante antes de
+   transcribir/analizar y responder 500 si no se guardó; índices únicos + upsert
+   para no duplicar contactos; evitar citas dobles en la agenda (hoy se revisa y
+   luego se inserta); pasar el bucket `crm-media` a privado con URLs firmadas;
+   registrar el estado de entrega de los mensajes salientes (hoy no se guarda el
+   id ni los fallos asíncronos de Meta).
+4. **Velocidad, lo que falta:** doble verificación de sesión en `middleware.ts` y
+   `app/(crm)/layout.tsx`; imágenes sin optimizar; listas de leads sin límite.
+5. **Next.js:** 14.2.35 es el último 14 y sigue con avisos de seguridad; pasar a
+   una versión mayor es una etapa aparte.
+6. **Limpieza:** unificar los tres webhooks y las tres rutas de envío (lógica
+   copiada tres veces; hacerlo con pruebas de ruta primero); volcar el esquema
+   real a migraciones (14 tablas no tienen migración) y generar tipos; borrar
+   código muerto (`date-fns`, barrels sin uso, exports sin uso); 19 errores de
+   lint y `eslint.ignoreDuringBuilds`; CI mínimo (lint, tsc, test); `.env.example`;
+   tres pantallas de configuración que dicen "guardado" sin guardar; teléfono del
+   operador repetido como valor por defecto en varios archivos.
+7. **Dudas abiertas para Carlos:** qué número de WhatsApp debe mostrar la página
+   `/veloce`; si cierran el 25 de diciembre y el 1 de enero; financiación (aún no
+   tiene).
+
+## Sin verificar con tráfico real
+
+Entrega y sonido de las notas de voz enviadas desde la bandeja; transcripción de
+esos audios; caché del prompt; reconocimiento de reels compartidos; reserva de
+citas por el bot; respuesta a un aviso desde otro número.
