@@ -11,7 +11,7 @@
 
 import { sendWhatsAppMessage } from "@/lib/integrations/whatsapp"
 import { sendPush } from "@/lib/push/send"
-import { recordAdminAlert, REPLY_HINT } from "@/lib/ai/escalation"
+import { recordAdminAlert, REPLY_HINT, customerContactLines } from "@/lib/ai/escalation"
 import type { createAdminClient } from "@/lib/supabase/admin"
 
 const ADMIN_PHONE = process.env.ADMIN_ALERT_PHONE ?? "573176354893"
@@ -30,6 +30,8 @@ interface NotifyParams {
   supabase: ReturnType<typeof createAdminClient>
   contactId: string
   contactName: string
+  /** WhatsApp number of the customer, when the channel has one. */
+  customerPhone?: string | null
   channel: Channel
   message: string
   /**
@@ -116,7 +118,7 @@ export async function notifyAdminOfNewMessage(
 👤 *${contactName}*
 📝 "${preview}"
 
-${REPLY_HINT}
+${customerContactLines(params.customerPhone)}${REPLY_HINT}
 🔗 ${CRM_BASE_URL}/inbox`
 
   const result = await sendWhatsAppMessage(ADMIN_PHONE, alert)

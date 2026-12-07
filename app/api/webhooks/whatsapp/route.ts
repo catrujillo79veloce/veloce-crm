@@ -323,6 +323,7 @@ async function processAndReply(body: any) {
               contactName,
               contactId,
               channel: "whatsapp",
+              customerPhone: normalizedPhone,
               message: messageForAlerts,
               detection,
             }).catch((e) => console.error("[WhatsApp] Hot alert failed:", e))
@@ -334,6 +335,7 @@ async function processAndReply(body: any) {
             contactId,
             contactName,
             channel: "whatsapp",
+            customerPhone: normalizedPhone,
             message: messageForAlerts,
             skip: hotPingFired, // hot alert already pushed for this message
           }).catch((e) => console.error("[WhatsApp] Notify admin failed:", e))
@@ -437,6 +439,7 @@ async function processAndReply(body: any) {
             contactId,
             contactName,
             channel: "whatsapp",
+            customerPhone: normalizedPhone,
             reason: advisor.reason,
             customerMessage: alertText,
           }).catch((e) => console.error("[WhatsApp] Advisor alert failed:", e))

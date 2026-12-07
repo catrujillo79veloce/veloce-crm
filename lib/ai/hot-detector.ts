@@ -5,7 +5,7 @@
 
 import { sendWhatsAppMessage } from "@/lib/integrations/whatsapp"
 import { sendPush } from "@/lib/push/send"
-import { recordAdminAlert, REPLY_HINT } from "@/lib/ai/escalation"
+import { recordAdminAlert, REPLY_HINT, customerContactLines } from "@/lib/ai/escalation"
 
 // Keywords grouped by intensity
 const HOT_KEYWORDS = {
@@ -96,6 +96,8 @@ export function detectHotMessage(text: string): HotDetection {
 export async function sendHotAlert(params: {
   adminPhone: string
   contactName: string
+  /** WhatsApp number of the customer, when the channel has one. */
+  customerPhone?: string | null
   contactId: string
   channel: "whatsapp" | "instagram" | "facebook"
   message: string
@@ -132,7 +134,7 @@ ${channelEmoji} Canal: *${channel.toUpperCase()}*
 
 🎯 Palabra detectada: "${detection.matchedKeyword}"
 
-${REPLY_HINT}
+${customerContactLines(params.customerPhone)}${REPLY_HINT}
 Ver en CRM: ${crmBaseUrl}/contacts/${contactId}`
 
   // A buying-intent message is the single most valuable notification the CRM

@@ -33,6 +33,17 @@ const ADMIN_PHONE = process.env.ADMIN_ALERT_PHONE ?? "573176354893"
 export const REPLY_HINT =
   "↩️ Responde a ESTE mensaje (deslízalo y escribe) y se lo envío al cliente."
 
+/**
+ * Lines that let the operator reach a WhatsApp customer straight from the
+ * alert: the number and a link that opens the chat in the operator's own
+ * WhatsApp. Empty for Instagram / Messenger, where there is no phone.
+ */
+export function customerContactLines(phone?: string | null): string {
+  const digits = (phone ?? "").replace(/\D/g, "")
+  if (digits.length < 8) return ""
+  return `📱 Celular: +${digits}\n💬 Escribirle desde tu WhatsApp: https://wa.me/${digits}\n`
+}
+
 /** Do not ask for an asesor twice for the same customer within this window. */
 const ADVISOR_DEBOUNCE_MINUTES = 10
 
@@ -126,9 +137,12 @@ export async function sendAdvisorAlert(params: {
   reason: string
   /** What the customer just wrote. */
   customerMessage: string
+  /** WhatsApp number of the customer, when the channel has one. */
+  customerPhone?: string | null
 }): Promise<boolean> {
   const { supabase, contactId, contactName, channel, reason, customerMessage } =
     params
+  const contactLines = customerContactLines(params.customerPhone)
 
   // One request per customer per window: a customer who keeps asking the
   // same thing should not produce a ping per message.
@@ -156,7 +170,7 @@ ${CHANNEL_LABEL[channel]}
 💬 Cliente: "${preview}"
 ❓ Falta: ${reason}
 
-${REPLY_HINT}`
+${contactLines}${REPLY_HINT}`
 
   const [push, wa] = await Promise.allSettled([
     sendPush({

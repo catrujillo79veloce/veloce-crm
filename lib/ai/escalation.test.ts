@@ -65,3 +65,12 @@ test("payment lines are validated and the block carries the safety rules", async
   assert.ok(block.includes("NUNCA des otra cuenta"))
   assert.ok(block.includes("nunca digas que el pago fue recibido"))
 })
+
+test("customerContactLines gives number and wa.me link only for real phones", async () => {
+  const { customerContactLines } = await import("./escalation")
+  assert.equal(customerContactLines(null), "")
+  assert.equal(customerContactLines("123"), "")
+  const lines = customerContactLines("+57 300 123 4567")
+  assert.match(lines, /\+573001234567/)
+  assert.match(lines, /https:\/\/wa\.me\/573001234567/)
+})
