@@ -3,7 +3,6 @@ import { sendToOperators } from "@/lib/ai/operators"
 import { createAdminClient } from "@/lib/supabase/admin"
 import { generateFollowups, buildFollowupDigest } from "@/lib/ai/followups"
 import { runPipelineAutomation } from "@/lib/ai/pipeline"
-import { sendWhatsAppMessage } from "@/lib/integrations/whatsapp"
 
 // ---------------------------------------------------------------------------
 // GET /api/cron/followups

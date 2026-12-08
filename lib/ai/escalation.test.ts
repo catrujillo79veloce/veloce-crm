@@ -30,10 +30,10 @@ test("a bare marker still asks for a human; the photo marker survives", () => {
   assert.equal(out.reason, "El cliente necesita un asesor")
 })
 
-test("operator phone matches with or without +", () => {
-  assert.equal(isAdminPhone("+573176354893"), true)
-  assert.equal(isAdminPhone("573176354893"), true)
-  assert.equal(isAdminPhone("573001112233"), false)
+test("operator phone matches with or without +", async () => {
+  assert.equal(await isAdminPhone("+573176354893"), true)
+  assert.equal(await isAdminPhone("573176354893"), true)
+  assert.equal(await isAdminPhone("573001112233"), false)
 })
 
 test("campaign settings are validated before reaching the prompt", () => {

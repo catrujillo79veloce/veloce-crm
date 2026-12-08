@@ -9,7 +9,6 @@
 // This one pings on every conversation regardless of content.
 // ---------------------------------------------------------------------------
 
-import { sendWhatsAppMessage } from "@/lib/integrations/whatsapp"
 import { sendPush } from "@/lib/push/send"
 import { recordAdminAlerts, REPLY_HINT, customerContactLines } from "@/lib/ai/escalation"
 import { sendToOperators } from "@/lib/ai/operators"

@@ -3,7 +3,6 @@
 // Analyzes incoming messages for buying-intent keywords and sends alerts
 // ---------------------------------------------------------------------------
 
-import { sendWhatsAppMessage } from "@/lib/integrations/whatsapp"
 import { sendPush } from "@/lib/push/send"
 import { recordAdminAlerts, REPLY_HINT, customerContactLines } from "@/lib/ai/escalation"
 import { sendToOperators } from "@/lib/ai/operators"
@@ -95,7 +94,8 @@ export function detectHotMessage(text: string): HotDetection {
  * Returns true if sent successfully.
  */
 export async function sendHotAlert(params: {
-  adminPhone: string
+  /** Ignored: alerts go to every operator number (lib/ai/operators). */
+  adminPhone?: string
   contactName: string
   /** WhatsApp number of the customer, when the channel has one. */
   customerPhone?: string | null
@@ -106,7 +106,6 @@ export async function sendHotAlert(params: {
   crmBaseUrl?: string
 }): Promise<boolean> {
   const {
-    adminPhone,
     contactName,
     contactId,
     channel,

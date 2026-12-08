@@ -22,7 +22,6 @@ import {
 } from "@/lib/appointments/availability"
 import { recordAdminAlerts, REPLY_HINT, type AlertChannel } from "@/lib/ai/escalation"
 import { sendToOperators } from "@/lib/ai/operators"
-import { sendWhatsAppMessage } from "@/lib/integrations/whatsapp"
 import { sendPush } from "@/lib/push/send"
 import { createAdminClient } from "@/lib/supabase/admin"
 
