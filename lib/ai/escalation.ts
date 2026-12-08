@@ -22,12 +22,12 @@ import { sendInstagramMessage } from "@/lib/integrations/instagram"
 import { sendFacebookMessage } from "@/lib/integrations/facebook"
 import { sendPush } from "@/lib/push/send"
 import { createAdminClient } from "@/lib/supabase/admin"
+import { isOperatorPhone, sendToOperators } from "@/lib/ai/operators"
 
 type AdminClient = ReturnType<typeof createAdminClient>
 export type AlertChannel = "whatsapp" | "instagram" | "facebook"
 export type AlertKind = "message" | "hot" | "advisor"
 
-const ADMIN_PHONE = process.env.ADMIN_ALERT_PHONE ?? "573176354893"
 
 /** Appended to every operator ping so the reply shortcut is discoverable. */
 export const REPLY_HINT =
@@ -103,6 +103,18 @@ export function extractAdvisorRequest(reply: string): AdvisorRequest {
  * message id of the ping. Best-effort: a failure here only costs the reply
  * shortcut for that one alert, so it never throws.
  */
+/** Record every copy of one alert (it goes to several operator phones). */
+export async function recordAdminAlerts(params: {
+  messageIds: string[]
+  contactId: string
+  channel: AlertChannel
+  kind: AlertKind
+}): Promise<void> {
+  for (const messageId of params.messageIds) {
+    await recordAdminAlert({ ...params, messageId })
+  }
+}
+
 export async function recordAdminAlert(params: {
   messageId: string | undefined
   contactId: string
@@ -180,7 +192,7 @@ ${contactLines}${REPLY_HINT}`
       tag: `advisor-${contactId}`,
       urgency: "high",
     }),
-    sendWhatsAppMessage(ADMIN_PHONE, alert),
+    sendToOperators(alert),
   ])
 
   if (push.status === "rejected") {
@@ -194,8 +206,8 @@ ${contactLines}${REPLY_HINT}`
     return false
   }
 
-  await recordAdminAlert({
-    messageId: wa.value.messageId,
+  await recordAdminAlerts({
+    messageIds: wa.value.messageIds,
     contactId,
     channel,
     kind: "advisor",
@@ -208,8 +220,8 @@ ${contactLines}${REPLY_HINT}`
 // ---------------------------------------------------------------------------
 
 /** True when this WhatsApp sender is the operator. */
-export function isAdminPhone(phone: string): boolean {
-  return phone.replace(/\D/g, "") === ADMIN_PHONE.replace(/\D/g, "")
+export async function isAdminPhone(phone: string): Promise<boolean> {
+  return isOperatorPhone(phone)
 }
 
 /**
@@ -228,8 +240,11 @@ export async function handleAdminReply(params: {
   quotedMessageId: string
   text: string
   hasMedia: boolean
+  /** Phone the operator replied from: confirmations go back there. */
+  operatorPhone: string
 }): Promise<boolean> {
   const { supabase, messageId, quotedMessageId, text, hasMedia } = params
+  const ADMIN_PHONE = params.operatorPhone
 
   const { data: alert, error: alertError } = await supabase
     .from("crm_admin_alerts")

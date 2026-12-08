@@ -11,10 +11,10 @@
 
 import { sendWhatsAppMessage } from "@/lib/integrations/whatsapp"
 import { sendPush } from "@/lib/push/send"
-import { recordAdminAlert, REPLY_HINT, customerContactLines } from "@/lib/ai/escalation"
+import { recordAdminAlerts, REPLY_HINT, customerContactLines } from "@/lib/ai/escalation"
+import { sendToOperators } from "@/lib/ai/operators"
 import type { createAdminClient } from "@/lib/supabase/admin"
 
-const ADMIN_PHONE = process.env.ADMIN_ALERT_PHONE ?? "573176354893"
 const CRM_BASE_URL =
   process.env.NEXT_PUBLIC_CRM_BASE_URL ?? "https://crm.bicicletasveloce.com"
 // The WhatsApp ping is noisy (it lands in the operator's own chat list), so it
@@ -121,7 +121,7 @@ export async function notifyAdminOfNewMessage(
 ${customerContactLines(params.customerPhone)}${REPLY_HINT}
 🔗 ${CRM_BASE_URL}/inbox`
 
-  const result = await sendWhatsAppMessage(ADMIN_PHONE, alert)
+  const result = await sendToOperators(alert)
 
   if (!result.ok) {
     console.error("[NotifyAdmin] WhatsApp ping failed:", result.error)
@@ -134,8 +134,8 @@ ${customerContactLines(params.customerPhone)}${REPLY_HINT}
     .eq("id", contactId)
 
   // So a WhatsApp reply to this ping can be forwarded to the customer.
-  await recordAdminAlert({
-    messageId: result.messageId,
+  await recordAdminAlerts({
+    messageIds: result.messageIds,
     contactId,
     channel,
     kind: "message",
@@ -187,7 +187,7 @@ ${detail}
       tag: `sysfail-${kind}`,
       urgency: "high",
     }),
-    sendWhatsAppMessage(ADMIN_PHONE, alert),
+    sendToOperators(alert),
   ])
 
   if (push.status === "rejected") {

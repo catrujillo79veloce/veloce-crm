@@ -139,13 +139,14 @@ async function processAndReply(body: any) {
       // --- Operator replying to one of our alerts ---
       // The operator swipes on an alert in WhatsApp and types: that answer
       // goes to the customer the alert was about, not into the bot.
-      if (msg.quotedMessageId && isAdminPhone(normalizedPhone)) {
+      if (msg.quotedMessageId && (await isAdminPhone(normalizedPhone))) {
         const handled = await handleAdminReply({
           supabase,
           messageId: msg.messageId,
           quotedMessageId: msg.quotedMessageId,
           text: msg.message || msg.caption || "",
           hasMedia: !!msg.media,
+          operatorPhone: normalizedPhone,
         })
         if (handled) continue
       }
@@ -312,7 +313,7 @@ async function processAndReply(body: any) {
       const messageForAlerts = msg.referral
         ? `${alertText}\n📣 Viene de la pauta: ${msg.referral.headline ?? "Click-to-WhatsApp"}`
         : alertText
-      const isAdminSelf = ADMIN_PHONE === normalizedPhone.replace(/\+/g, "")
+      const isAdminSelf = await isAdminPhone(normalizedPhone)
       const hotPingFired = detection.isHot && !isAdminSelf
 
       if (!isAdminSelf) {

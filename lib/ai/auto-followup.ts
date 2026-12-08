@@ -219,7 +219,7 @@ export async function runAutoFollowups(
           ? contact?.instagram_id
           : contact?.facebook_id
     if (!recipient) return skip("no_recipient")
-    if (channel === "whatsapp" && isAdminPhone(String(recipient))) {
+    if (channel === "whatsapp" && (await isAdminPhone(String(recipient)))) {
       return skip("operator")
     }
 

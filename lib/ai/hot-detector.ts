@@ -5,7 +5,8 @@
 
 import { sendWhatsAppMessage } from "@/lib/integrations/whatsapp"
 import { sendPush } from "@/lib/push/send"
-import { recordAdminAlert, REPLY_HINT, customerContactLines } from "@/lib/ai/escalation"
+import { recordAdminAlerts, REPLY_HINT, customerContactLines } from "@/lib/ai/escalation"
+import { sendToOperators } from "@/lib/ai/operators"
 
 // Keywords grouped by intensity
 const HOT_KEYWORDS = {
@@ -149,7 +150,7 @@ Ver en CRM: ${crmBaseUrl}/contacts/${contactId}`
       tag: `hot-${contactId}`,
       urgency: "high",
     }),
-    sendWhatsAppMessage(adminPhone, alert),
+    sendToOperators(alert),
   ])
 
   if (pushResult.status === "rejected") {
@@ -164,8 +165,8 @@ Ver en CRM: ${crmBaseUrl}/contacts/${contactId}`
     return false
   }
   // So a WhatsApp reply to this alert can be forwarded to the customer.
-  await recordAdminAlert({
-    messageId: waResult.value.messageId,
+  await recordAdminAlerts({
+    messageIds: waResult.value.messageIds,
     contactId,
     channel,
     kind: "hot",
