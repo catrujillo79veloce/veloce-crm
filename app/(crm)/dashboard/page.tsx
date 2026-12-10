@@ -11,13 +11,7 @@ import ChannelBreakdown from "@/components/dashboard/ChannelBreakdown"
 import TeamPerformance from "@/components/dashboard/TeamPerformance"
 import { useI18n } from "@/lib/i18n/config"
 import {
-  getDashboardKPIs,
-  getRecentActivity,
-  getTasksDueToday,
-  getLeadFunnelData,
-  getRevenueData,
-  getChannelPerformanceData,
-  getTeamPerformance,
+  getDashboardData,
   type RecentActivityItem,
   type TaskDueToday as TaskDueTodayType,
   type LeadFunnelItem,
@@ -40,16 +34,15 @@ export default function DashboardPage() {
   useEffect(() => {
     async function loadData() {
       try {
-        const [kpiData, activityData, tasksData, funnel, revenue, channels, team] =
-          await Promise.all([
-            getDashboardKPIs(),
-            getRecentActivity(10),
-            getTasksDueToday(),
-            getLeadFunnelData(),
-            getRevenueData(6),
-            getChannelPerformanceData(),
-            getTeamPerformance(),
-          ])
+        const {
+          kpis: kpiData,
+          activities: activityData,
+          tasksDue: tasksData,
+          funnel,
+          revenue,
+          channels,
+          team,
+        } = await getDashboardData()
 
         setKpis(kpiData)
         setActivities(activityData)

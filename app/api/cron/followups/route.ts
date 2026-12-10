@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server"
+import { sendToOperators } from "@/lib/ai/operators"
 import { createAdminClient } from "@/lib/supabase/admin"
 import { generateFollowups, buildFollowupDigest } from "@/lib/ai/followups"
 import { runPipelineAutomation } from "@/lib/ai/pipeline"
-import { sendWhatsAppMessage } from "@/lib/integrations/whatsapp"
 
 // ---------------------------------------------------------------------------
 // GET /api/cron/followups
@@ -14,7 +14,6 @@ import { sendWhatsAppMessage } from "@/lib/integrations/whatsapp"
 
 export const maxDuration = 60
 
-const ADMIN_PHONE = process.env.ADMIN_ALERT_PHONE ?? "573176354893"
 
 export async function GET(request: NextRequest) {
   // Fail closed: require the CRON_SECRET bearer. Vercel Cron sends it
@@ -38,7 +37,7 @@ export async function GET(request: NextRequest) {
   let digestSent = false
   const digest = await buildFollowupDigest(supabase)
   if (digest) {
-    const sent = await sendWhatsAppMessage(ADMIN_PHONE, digest)
+    const sent = await sendToOperators(digest)
     digestSent = sent.ok
   }
 

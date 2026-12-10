@@ -6,7 +6,7 @@
 //      at the store attending in person and wants ALL bot replies off).
 //   2. Per-contact ai_enabled flag (auto-set to false when a team member
 //      sends an outbound message from the CRM inbox — "AI takeover"), which
-//      now EXPIRES after TAKEOVER_EXPIRY_DAYS of no human activity.
+//      now EXPIRES after TAKEOVER_EXPIRY_MINUTES of no human activity.
 //
 // The function is called inside each webhook AFTER the inbound is saved
 // and BEFORE generateAgentResponse. Returns true only if BOTH gates pass.
@@ -23,11 +23,19 @@ import type { createAdminClient } from "@/lib/supabase/admin"
  * oldest since June, growing by about seven a month — each one a returning
  * customer who got no reply at night or on a weekend.
  *
- * The clock restarts on every human message (pauseAIForContact rewrites
- * ai_paused_at), so an actively-handled conversation is never taken over by
- * the bot mid-flight; only genuinely dormant ones come back.
+ * Then it was 7 days, which was too long once the team started answering with
+ * quick voice notes from the inbox: one audio muted the bot for a week and the
+ * customer's next question ("como puedo pagar?") went unanswered.
+ *
+ * Now 30 minutes. The clock restarts on every human message
+ * (pauseAIForContact rewrites ai_paused_at), so the bot never cuts into a
+ * conversation someone is actively handling; once the person has moved on, the
+ * bot picks the customer back up — reading what the asesor said.
+ *
+ * Switching the bot off by hand for a contact (the inbox toggle) is different:
+ * it stores no timestamp and stays off until someone switches it back on.
  */
-const TAKEOVER_EXPIRY_DAYS = 7
+export const TAKEOVER_EXPIRY_MINUTES = 30
 
 export async function shouldAIReply(
   supabase: ReturnType<typeof createAdminClient>,
@@ -68,19 +76,20 @@ export async function shouldAIReply(
       ? new Date(contact.ai_paused_at).getTime()
       : null
 
-    // No timestamp means we can't tell how old the takeover is — leave it be.
+    // No timestamp = switched off by hand in the inbox: stays off until a
+    // person switches it back on.
     if (pausedAt === null) {
       return { ok: false, reason: "contact_takeover" }
     }
 
-    const expiryMs = TAKEOVER_EXPIRY_DAYS * 24 * 60 * 60 * 1000
+    const expiryMs = TAKEOVER_EXPIRY_MINUTES * 60 * 1000
     if (Date.now() - pausedAt < expiryMs) {
       return { ok: false, reason: "contact_takeover" }
     }
 
     await resumeAIForContact(supabase, contactId)
     console.log(
-      `[ShouldAIReply] Takeover expired after ${TAKEOVER_EXPIRY_DAYS}d — AI resumed for ${contactId}`
+      `[ShouldAIReply] Takeover expired after ${TAKEOVER_EXPIRY_MINUTES}min — AI resumed for ${contactId}`
     )
   }
 
@@ -94,15 +103,23 @@ export async function shouldAIReply(
  */
 export async function pauseAIForContact(
   supabase: ReturnType<typeof createAdminClient>,
-  contactId: string
+  contactId: string,
+  opts: { manual?: boolean } = {}
 ): Promise<void> {
-  await supabase
-    .from("crm_contacts")
-    .update({
-      ai_enabled: false,
-      ai_paused_at: new Date().toISOString(),
-    })
-    .eq("id", contactId)
+  // Retried once: if this write is lost the bot keeps answering on top of the
+  // person who just took over the conversation.
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const { error } = await supabase
+      .from("crm_contacts")
+      .update({
+        ai_enabled: false,
+        // manual = the inbox switch: no timestamp, so it never expires.
+        ai_paused_at: opts.manual ? null : new Date().toISOString(),
+      })
+      .eq("id", contactId)
+    if (!error) return
+    console.error(`[ShouldAIReply] Pause failed (attempt ${attempt}):`, error)
+  }
 }
 
 /**

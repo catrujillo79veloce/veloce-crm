@@ -161,7 +161,7 @@ export async function refreshInstagramToken(): Promise<RefreshOutcome> {
     const url =
       `https://graph.instagram.com/refresh_access_token` +
       `?grant_type=ig_refresh_token&access_token=${encodeURIComponent(token)}`
-    const res = await fetch(url)
+    const res = await fetch(url, { signal: AbortSignal.timeout(15_000) })
     const raw = await res.text()
 
     if (!res.ok) {

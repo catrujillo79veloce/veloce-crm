@@ -613,3 +613,28 @@ export async function getTeamLeaderboardData(): Promise<
   return results.sort((a, b) => b.total_revenue - a.total_revenue)
 }
 
+
+// ---------------------------------------------------------------------------
+// Dashboard bundle
+// ---------------------------------------------------------------------------
+
+/**
+ * Everything the dashboard needs in ONE server action.
+ *
+ * The browser sends server actions one at a time, so calling the seven loaders
+ * separately made them run back to back (seven round trips, seven auth checks).
+ * Here they run in parallel on the server and return together.
+ */
+export async function getDashboardData() {
+  const [kpis, activities, tasksDue, funnel, revenue, channels, team] =
+    await Promise.all([
+      getDashboardKPIs(),
+      getRecentActivity(10),
+      getTasksDueToday(),
+      getLeadFunnelData(),
+      getRevenueData(6),
+      getChannelPerformanceData(),
+      getTeamPerformance(),
+    ])
+  return { kpis, activities, tasksDue, funnel, revenue, channels, team }
+}

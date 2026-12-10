@@ -64,7 +64,7 @@ export async function downloadAndStore(
   const headers: Record<string, string> = {}
   if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`
 
-  const downloadResp = await fetch(metaUrl, { headers })
+  const downloadResp = await fetch(metaUrl, { headers, signal: AbortSignal.timeout(20_000) })
   if (!downloadResp.ok) {
     throw new Error(
       `[MediaStorage] Failed to download from Meta: ${downloadResp.status} ${downloadResp.statusText}`
@@ -267,6 +267,7 @@ export async function getWhatsAppMediaUrl(
   }
   try {
     const resp = await fetch(`https://graph.facebook.com/v25.0/${mediaId}`, {
+      signal: AbortSignal.timeout(20_000),
       headers: { Authorization: `Bearer ${token}` },
     })
     if (!resp.ok) {

@@ -23,7 +23,7 @@ export async function processBusinessAppEcho(
   echo: BusinessAppEcho
 ): Promise<"saved" | "duplicate" | "unknown_contact" | "skipped"> {
   // The operator's own chat with the shop number is not a customer thread.
-  if (isAdminPhone(echo.to)) return "skipped"
+  if (await isAdminPhone(echo.to)) return "skipped"
 
   const phone = normalizePhone(echo.to)
   const { data: contact } = await supabase

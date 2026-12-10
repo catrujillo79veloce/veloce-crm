@@ -22,16 +22,27 @@ import { sendInstagramMessage } from "@/lib/integrations/instagram"
 import { sendFacebookMessage } from "@/lib/integrations/facebook"
 import { sendPush } from "@/lib/push/send"
 import { createAdminClient } from "@/lib/supabase/admin"
+import { isOperatorPhone, sendToOperators } from "@/lib/ai/operators"
 
 type AdminClient = ReturnType<typeof createAdminClient>
 export type AlertChannel = "whatsapp" | "instagram" | "facebook"
 export type AlertKind = "message" | "hot" | "advisor"
 
-const ADMIN_PHONE = process.env.ADMIN_ALERT_PHONE ?? "573176354893"
 
 /** Appended to every operator ping so the reply shortcut is discoverable. */
 export const REPLY_HINT =
   "↩️ Responde a ESTE mensaje (deslízalo y escribe) y se lo envío al cliente."
+
+/**
+ * Lines that let the operator reach a WhatsApp customer straight from the
+ * alert: the number and a link that opens the chat in the operator's own
+ * WhatsApp. Empty for Instagram / Messenger, where there is no phone.
+ */
+export function customerContactLines(phone?: string | null): string {
+  const digits = (phone ?? "").replace(/\D/g, "")
+  if (digits.length < 8) return ""
+  return `📱 Celular: +${digits}\n💬 Escribirle desde tu WhatsApp: https://wa.me/${digits}\n`
+}
 
 /** Do not ask for an asesor twice for the same customer within this window. */
 const ADVISOR_DEBOUNCE_MINUTES = 10
@@ -92,6 +103,18 @@ export function extractAdvisorRequest(reply: string): AdvisorRequest {
  * message id of the ping. Best-effort: a failure here only costs the reply
  * shortcut for that one alert, so it never throws.
  */
+/** Record every copy of one alert (it goes to several operator phones). */
+export async function recordAdminAlerts(params: {
+  messageIds: string[]
+  contactId: string
+  channel: AlertChannel
+  kind: AlertKind
+}): Promise<void> {
+  for (const messageId of params.messageIds) {
+    await recordAdminAlert({ ...params, messageId })
+  }
+}
+
 export async function recordAdminAlert(params: {
   messageId: string | undefined
   contactId: string
@@ -126,9 +149,12 @@ export async function sendAdvisorAlert(params: {
   reason: string
   /** What the customer just wrote. */
   customerMessage: string
+  /** WhatsApp number of the customer, when the channel has one. */
+  customerPhone?: string | null
 }): Promise<boolean> {
   const { supabase, contactId, contactName, channel, reason, customerMessage } =
     params
+  const contactLines = customerContactLines(params.customerPhone)
 
   // One request per customer per window: a customer who keeps asking the
   // same thing should not produce a ping per message.
@@ -156,7 +182,7 @@ ${CHANNEL_LABEL[channel]}
 💬 Cliente: "${preview}"
 ❓ Falta: ${reason}
 
-${REPLY_HINT}`
+${contactLines}${REPLY_HINT}`
 
   const [push, wa] = await Promise.allSettled([
     sendPush({
@@ -166,7 +192,7 @@ ${REPLY_HINT}`
       tag: `advisor-${contactId}`,
       urgency: "high",
     }),
-    sendWhatsAppMessage(ADMIN_PHONE, alert),
+    sendToOperators(alert),
   ])
 
   if (push.status === "rejected") {
@@ -180,8 +206,8 @@ ${REPLY_HINT}`
     return false
   }
 
-  await recordAdminAlert({
-    messageId: wa.value.messageId,
+  await recordAdminAlerts({
+    messageIds: wa.value.messageIds,
     contactId,
     channel,
     kind: "advisor",
@@ -194,8 +220,8 @@ ${REPLY_HINT}`
 // ---------------------------------------------------------------------------
 
 /** True when this WhatsApp sender is the operator. */
-export function isAdminPhone(phone: string): boolean {
-  return phone.replace(/\D/g, "") === ADMIN_PHONE.replace(/\D/g, "")
+export async function isAdminPhone(phone: string): Promise<boolean> {
+  return isOperatorPhone(phone)
 }
 
 /**
@@ -214,8 +240,11 @@ export async function handleAdminReply(params: {
   quotedMessageId: string
   text: string
   hasMedia: boolean
+  /** Phone the operator replied from: confirmations go back there. */
+  operatorPhone: string
 }): Promise<boolean> {
   const { supabase, messageId, quotedMessageId, text, hasMedia } = params
+  const ADMIN_PHONE = params.operatorPhone
 
   const { data: alert, error: alertError } = await supabase
     .from("crm_admin_alerts")

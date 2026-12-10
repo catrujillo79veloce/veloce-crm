@@ -3,9 +3,9 @@
 // Analyzes incoming messages for buying-intent keywords and sends alerts
 // ---------------------------------------------------------------------------
 
-import { sendWhatsAppMessage } from "@/lib/integrations/whatsapp"
 import { sendPush } from "@/lib/push/send"
-import { recordAdminAlert, REPLY_HINT } from "@/lib/ai/escalation"
+import { recordAdminAlerts, REPLY_HINT, customerContactLines } from "@/lib/ai/escalation"
+import { sendToOperators } from "@/lib/ai/operators"
 
 // Keywords grouped by intensity
 const HOT_KEYWORDS = {
@@ -94,8 +94,11 @@ export function detectHotMessage(text: string): HotDetection {
  * Returns true if sent successfully.
  */
 export async function sendHotAlert(params: {
-  adminPhone: string
+  /** Ignored: alerts go to every operator number (lib/ai/operators). */
+  adminPhone?: string
   contactName: string
+  /** WhatsApp number of the customer, when the channel has one. */
+  customerPhone?: string | null
   contactId: string
   channel: "whatsapp" | "instagram" | "facebook"
   message: string
@@ -103,7 +106,6 @@ export async function sendHotAlert(params: {
   crmBaseUrl?: string
 }): Promise<boolean> {
   const {
-    adminPhone,
     contactName,
     contactId,
     channel,
@@ -132,7 +134,7 @@ ${channelEmoji} Canal: *${channel.toUpperCase()}*
 
 🎯 Palabra detectada: "${detection.matchedKeyword}"
 
-${REPLY_HINT}
+${customerContactLines(params.customerPhone)}${REPLY_HINT}
 Ver en CRM: ${crmBaseUrl}/contacts/${contactId}`
 
   // A buying-intent message is the single most valuable notification the CRM
@@ -147,7 +149,7 @@ Ver en CRM: ${crmBaseUrl}/contacts/${contactId}`
       tag: `hot-${contactId}`,
       urgency: "high",
     }),
-    sendWhatsAppMessage(adminPhone, alert),
+    sendToOperators(alert),
   ])
 
   if (pushResult.status === "rejected") {
@@ -162,8 +164,8 @@ Ver en CRM: ${crmBaseUrl}/contacts/${contactId}`
     return false
   }
   // So a WhatsApp reply to this alert can be forwarded to the customer.
-  await recordAdminAlert({
-    messageId: waResult.value.messageId,
+  await recordAdminAlerts({
+    messageIds: waResult.value.messageIds,
     contactId,
     channel,
     kind: "hot",

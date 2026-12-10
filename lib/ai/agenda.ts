@@ -20,14 +20,13 @@ import {
   getServiceAvailability,
   isSlotAvailable,
 } from "@/lib/appointments/availability"
-import { recordAdminAlert, REPLY_HINT, type AlertChannel } from "@/lib/ai/escalation"
-import { sendWhatsAppMessage } from "@/lib/integrations/whatsapp"
+import { recordAdminAlerts, REPLY_HINT, type AlertChannel } from "@/lib/ai/escalation"
+import { sendToOperators } from "@/lib/ai/operators"
 import { sendPush } from "@/lib/push/send"
 import { createAdminClient } from "@/lib/supabase/admin"
 
 type AdminClient = ReturnType<typeof createAdminClient>
 
-const ADMIN_PHONE = process.env.ADMIN_ALERT_PHONE ?? "573176354893"
 const BOGOTA_OFFSET_HOURS = 5 // Colombia is UTC-5 all year
 // The calculator counts from UTC midnight, which is the evening before in
 // Colombia, so 8 covers today plus the next six days.
@@ -364,11 +363,11 @@ async function notifyOperator(params: {
             urgency: "high",
           })
         : Promise.resolve(null),
-      sendWhatsAppMessage(ADMIN_PHONE, params.text),
+      sendToOperators(params.text),
     ])
     if (wa.status === "fulfilled" && wa.value.ok) {
-      await recordAdminAlert({
-        messageId: wa.value.messageId,
+      await recordAdminAlerts({
+        messageIds: wa.value.messageIds,
         contactId: params.contactId,
         channel: params.channel,
         kind: "message",

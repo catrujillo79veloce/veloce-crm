@@ -12,6 +12,8 @@ import Anthropic from "@anthropic-ai/sdk"
 import { INTENT_MODEL } from "./models"
 
 const anthropic = new Anthropic({
+  timeout: 30_000,
+  maxRetries: 1,
   apiKey: process.env.ANTHROPIC_API_KEY,
 })
 

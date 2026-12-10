@@ -41,15 +41,17 @@ import {
   toConversationHistory,
 } from "@/lib/ai/build-ai-input"
 import { classifyIntent } from "@/lib/ai/classify-intent"
+import { isLatestInbound, transcribeOutboundAudios } from "@/lib/ai/reply-guards"
 import { applyIntentTag } from "@/lib/ai/apply-intent-tag"
 
-// Admin phone to receive hot alerts
-const ADMIN_PHONE = process.env.ADMIN_ALERT_PHONE ?? "573176354893"
+// Allow up to 60s for AI response generation + WhatsApp send
 
+const ADMIN_PHONE = process.env.ADMIN_ALERT_PHONE ?? "573176354893"
 
 export async function processWhatsAppMessages(
   messages: ParsedWhatsAppMessage[]
 ): Promise<void> {
+  if (messages.length === 0) return
   if (messages.length === 0) return
 
   const supabase = createAdminClient()
@@ -77,13 +79,14 @@ export async function processWhatsAppMessages(
       // --- Operator replying to one of our alerts ---
       // The operator swipes on an alert in WhatsApp and types: that answer
       // goes to the customer the alert was about, not into the bot.
-      if (msg.quotedMessageId && isAdminPhone(normalizedPhone)) {
+      if (msg.quotedMessageId && (await isAdminPhone(normalizedPhone))) {
         const handled = await handleAdminReply({
           supabase,
           messageId: msg.messageId,
           quotedMessageId: msg.quotedMessageId,
           text: msg.message || msg.caption || "",
           hasMedia: !!msg.media,
+          operatorPhone: normalizedPhone,
         })
         if (handled) continue
       }
@@ -257,7 +260,7 @@ export async function processWhatsAppMessages(
       const messageForAlerts = msg.referral
         ? `${alertText}\n📣 Viene de la pauta: ${msg.referral.headline ?? "Click-to-WhatsApp"}`
         : alertText
-      const isAdminSelf = ADMIN_PHONE === normalizedPhone.replace(/\+/g, "")
+      const isAdminSelf = await isAdminPhone(normalizedPhone)
       const hotPingFired = detection.isHot && !isAdminSelf
 
       if (!isAdminSelf) {
@@ -268,6 +271,7 @@ export async function processWhatsAppMessages(
               contactName,
               contactId,
               channel: "whatsapp",
+              customerPhone: normalizedPhone,
               message: messageForAlerts,
               detection,
             }).catch((e) => console.error("[WhatsApp] Hot alert failed:", e))
@@ -279,6 +283,7 @@ export async function processWhatsAppMessages(
             contactId,
             contactName,
             channel: "whatsapp",
+            customerPhone: normalizedPhone,
             message: messageForAlerts,
             skip: hotPingFired, // hot alert already pushed for this message
           }).catch((e) => console.error("[WhatsApp] Notify admin failed:", e))
@@ -309,6 +314,9 @@ export async function processWhatsAppMessages(
       }
 
       // --- Get conversation history for context ---
+      // Voice notes the team sent from the inbox: let the bot read them.
+      await transcribeOutboundAudios(supabase, contactId, "whatsapp_message")
+
       const { data: history } = await supabase
         .from("crm_interactions")
         .select(HISTORY_COLUMNS)
@@ -356,6 +364,13 @@ export async function processWhatsAppMessages(
         continue
       }
 
+      // The customer wrote again while this reply was being prepared: the run
+      // for the newer message answers (it sees this one in its history).
+      if (!(await isLatestInbound(supabase, contactId, "whatsapp_message", msg.messageId))) {
+        console.log(`[whatsapp] Reply skipped for ${contactId} — newer message pending`)
+        continue
+      }
+
       // The bot requests a catalog photo with a [FOTO: ...] marker. Strip it
       // out and resolve the real image; the customer gets the text first and
       // the photo right after, like a human asesor would send it.
@@ -372,6 +387,7 @@ export async function processWhatsAppMessages(
             contactId,
             contactName,
             channel: "whatsapp",
+            customerPhone: normalizedPhone,
             reason: advisor.reason,
             customerMessage: alertText,
           }).catch((e) => console.error("[WhatsApp] Advisor alert failed:", e))

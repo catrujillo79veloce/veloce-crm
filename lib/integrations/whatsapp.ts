@@ -56,6 +56,7 @@ export async function sendWhatsAppMessage(
     const cleanTo = to.replace(/\+/g, "")
     const url = `${GRAPH_API_BASE}/${phoneNumberId}/messages`
     const response = await fetch(url, {
+      signal: AbortSignal.timeout(15_000),
       method: "POST",
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -169,6 +170,7 @@ export async function sendWhatsAppMedia(
     const cleanTo = to.replace(/\+/g, "")
     const url = `${GRAPH_API_BASE}/${phoneNumberId}/messages`
     const response = await fetch(url, {
+      signal: AbortSignal.timeout(15_000),
       method: "POST",
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -226,6 +228,7 @@ export async function sendWhatsAppTemplate(
     const cleanTo = to.replace(/\+/g, "")
     const url = `${GRAPH_API_BASE}/${phoneNumberId}/messages`
     const response = await fetch(url, {
+      signal: AbortSignal.timeout(15_000),
       method: "POST",
       headers: {
         Authorization: `Bearer ${accessToken}`,

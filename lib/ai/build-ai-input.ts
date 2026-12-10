@@ -127,7 +127,16 @@ export function toConversationHistory(
     if (currentMessageId && row.channel_message_id === currentMessageId) continue
 
     if (row.direction !== "inbound") {
-      if (row.body) history.push({ role: "assistant", content: row.body })
+      // A voice note sent by the team has no body: carry what was said (or at
+      // least that something was said) so the bot does not contradict it.
+      const spoken =
+        row.media_type === "audio"
+          ? row.transcription
+            ? `[Nota de voz enviada por un asesor de Veloce al cliente]: ${row.transcription}`
+            : "[Un asesor de Veloce le envio una nota de voz al cliente; no conoces su contenido. Si el cliente se refiere a ella y no puedes responder con certeza, usa [ASESOR: ...]]"
+          : null
+      const content = [row.body, spoken].filter(Boolean).join("\n")
+      if (content) history.push({ role: "assistant", content })
       continue
     }
 

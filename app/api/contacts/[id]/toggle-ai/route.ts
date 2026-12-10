@@ -60,7 +60,7 @@ export async function POST(
     if (enabled) {
       await resumeAIForContact(admin, contactId)
     } else {
-      await pauseAIForContact(admin, contactId)
+      await pauseAIForContact(admin, contactId, { manual: true })
     }
 
     return NextResponse.json({ success: true, ai_enabled: enabled })

@@ -25,6 +25,7 @@ import {
   toConversationHistory,
 } from "@/lib/ai/build-ai-input"
 import { classifyIntent } from "@/lib/ai/classify-intent"
+import { isLatestInbound, transcribeOutboundAudios } from "@/lib/ai/reply-guards"
 import { applyIntentTag } from "@/lib/ai/apply-intent-tag"
 
 // Allow up to 60s for AI response generation + Instagram send
@@ -333,6 +334,9 @@ async function processInstagramMessages(body: any) {
       }
 
       // --- Get conversation history for context ---
+      // Voice notes the team sent from the inbox: let the bot read them.
+      await transcribeOutboundAudios(supabase, contactId, "instagram_message")
+
       const { data: history } = await supabase
         .from("crm_interactions")
         .select(HISTORY_COLUMNS)
@@ -375,6 +379,13 @@ async function processInstagramMessages(body: any) {
           "Bot de IA caído",
           `La IA no pudo responder un Instagram (contacto ${contactId}). Revisa el modelo/credenciales de Anthropic — atiende manualmente mientras tanto.`
         )
+        continue
+      }
+
+      // The customer wrote again while this reply was being prepared: the run
+      // for the newer message answers (it sees this one in its history).
+      if (!(await isLatestInbound(supabase, contactId, "instagram_message", msg.messageId))) {
+        console.log(`[instagram] Reply skipped for ${contactId} — newer message pending`)
         continue
       }
 

@@ -1,3 +1,4 @@
+import { splitMessage, FACEBOOK_MAX_CHARS } from "@/lib/integrations/split-message"
 const GRAPH_API_VERSION = "v19.0"
 const GRAPH_API_BASE = `https://graph.facebook.com/${GRAPH_API_VERSION}`
 
@@ -12,6 +13,29 @@ export interface SendResult {
 }
 
 export async function sendFacebookMessage(
+  recipientId: string,
+  message: string,
+  options?: { humanAgent?: boolean }
+): Promise<SendResult> {
+  // Facebook rejects texts over its length limit outright, so a long reply is
+  // sent as several consecutive messages instead of being lost.
+  const parts = splitMessage(message, FACEBOOK_MAX_CHARS)
+  if (parts.length <= 1) return sendFacebookMessagePart(recipientId, message, options)
+
+  for (let i = 0; i < parts.length; i++) {
+    const result = await sendFacebookMessagePart(recipientId, parts[i], options)
+    if (!result.ok) {
+      // Nothing delivered: report the failure. Part of it delivered: the
+      // customer has the start of the answer, so treat it as sent.
+      if (i === 0) return result
+      console.error(`[Facebook] Part ${i + 1}/${parts.length} failed:`, result.error)
+      break
+    }
+  }
+  return { ok: true }
+}
+
+async function sendFacebookMessagePart(
   recipientId: string,
   message: string,
   options?: { humanAgent?: boolean }
@@ -42,6 +66,7 @@ export async function sendFacebookMessage(
   try {
     const url = `${GRAPH_API_BASE}/me/messages?access_token=${accessToken}`
     const response = await fetch(url, {
+      signal: AbortSignal.timeout(15_000),
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -77,6 +102,7 @@ export async function sendFacebookMedia(
   try {
     const apiUrl = `${GRAPH_API_BASE}/me/messages?access_token=${accessToken}`
     const response = await fetch(apiUrl, {
+      signal: AbortSignal.timeout(15_000),
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -179,7 +205,7 @@ export async function fetchLeadData(
 
   try {
     const url = `${GRAPH_API_BASE}/${leadgenId}?access_token=${accessToken}`
-    const response = await fetch(url)
+    const response = await fetch(url, { signal: AbortSignal.timeout(15_000) })
 
     if (!response.ok) {
       const err = await response.text()

@@ -1,6 +1,7 @@
 // Instagram Business Login API (IGAA tokens) requires graph.instagram.com.
 // Facebook-page-based access (EAA tokens) used graph.facebook.com — kept here
 // only to document why this differs from facebook.ts / whatsapp.ts.
+import { splitMessage, INSTAGRAM_MAX_CHARS } from "@/lib/integrations/split-message"
 import { getInstagramToken } from "./instagram-token"
 
 const GRAPH_API_VERSION = "v22.0"
@@ -17,6 +18,29 @@ export interface SendResult {
 }
 
 export async function sendInstagramMessage(
+  recipientId: string,
+  message: string,
+  options?: { humanAgent?: boolean }
+): Promise<SendResult> {
+  // Instagram rejects texts over its length limit outright, so a long reply is
+  // sent as several consecutive messages instead of being lost.
+  const parts = splitMessage(message, INSTAGRAM_MAX_CHARS)
+  if (parts.length <= 1) return sendInstagramMessagePart(recipientId, message, options)
+
+  for (let i = 0; i < parts.length; i++) {
+    const result = await sendInstagramMessagePart(recipientId, parts[i], options)
+    if (!result.ok) {
+      // Nothing delivered: report the failure. Part of it delivered: the
+      // customer has the start of the answer, so treat it as sent.
+      if (i === 0) return result
+      console.error(`[Instagram] Part ${i + 1}/${parts.length} failed:`, result.error)
+      break
+    }
+  }
+  return { ok: true }
+}
+
+async function sendInstagramMessagePart(
   recipientId: string,
   message: string,
   options?: { humanAgent?: boolean }
@@ -44,6 +68,7 @@ export async function sendInstagramMessage(
   try {
     const url = `${GRAPH_API_BASE}/me/messages`
     const response = await fetch(url, {
+      signal: AbortSignal.timeout(15_000),
       method: "POST",
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -82,6 +107,7 @@ export async function sendInstagramMedia(
   try {
     const apiUrl = `${GRAPH_API_BASE}/me/messages`
     const response = await fetch(apiUrl, {
+      signal: AbortSignal.timeout(15_000),
       method: "POST",
       headers: {
         Authorization: `Bearer ${accessToken}`,
