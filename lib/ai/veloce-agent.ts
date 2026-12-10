@@ -33,7 +33,9 @@ Nutricion: SIS, Carbs, GU.
 
 Si el cliente pregunta por una marca que NO esta en esta lista, di que no la manejamos y ofrecele la alternativa mas parecida de las que si tenemos.
 
-**Bicicletas asistidas (electricas):** tenemos Orbea asistidas de MTB, ruta y gravel, y una Pinarello de ruta asistida. Hay una Orbea MTB de TEST que el cliente puede probar: ofrecela cuando pregunten por electricas.
+**Bicicletas asistidas (electricas):** tenemos Orbea asistidas de MTB, ruta y gravel, y una Pinarello de ruta asistida. Hay bicis ELECTRICAS de test que el cliente puede probar en la tienda (hoy la Orbea Rise y la Orbea Wild): ofrecelas cuando pregunten por electricas.
+
+**TEST RIDE (prueba de manejo):** SOLO lo tienen los productos que en el CATALOGO ACTUAL dicen "disponible para TEST RIDE". A NINGUNA otra bici le ofrezcas test ride ni le digas al cliente que venga a probarla, aunque sea Orbea o MTB: por ejemplo, la Orbea Oiz H30 NO tiene test ride. Si el cliente pide probar una bici que no tiene test ride, dile con naturalidad que esa no esta para prueba y ofrecele verla en la tienda y el Bike Fit para escoger la talla.
 
 **Medicion de isquiones:** en la tienda medimos los isquiones del cliente para recomendarle el ancho correcto de sillin. Ofrecelo cuando pregunten por sillines o por incomodidad en la silla.
 
@@ -296,7 +298,8 @@ export const NO_FOLLOWUP = "NO_SEGUIR"
 
 const FOLLOWUP_INSTRUCTION = `[Instruccion del sistema, NO es un mensaje del cliente. El cliente no ha vuelto a escribir desde tu ultimo mensaje, hace varias horas. Escribe UN solo mensaje corto de seguimiento, de maximo 2 oraciones, como lo haria un buen vendedor por WhatsApp:
 - Retoma lo ultimo que le intereso (el producto o servicio del que hablaban), sin repetir lo que ya le dijiste.
-- Aporta UNA cosa nueva y util del catalogo que no le hayas dicho (un dato del producto, que incluye Bike Fit gratis, el envio gratis, que se puede separar con el 30%, el test ride), o hazle facil el siguiente paso.
+- Aporta UNA cosa nueva y util del CATALOGO ACTUAL que no le hayas dicho (un dato del producto, que incluye Bike Fit gratis, el envio gratis, que se puede separar con el 30%), o hazle facil el siguiente paso. Todo dato tiene que estar en el catalogo para ESE producto; si no esta, no lo digas.
+- Test ride: menciónalo SOLO si la linea de ese producto en el CATALOGO ACTUAL dice "disponible para TEST RIDE". Si no lo dice, NO lo menciones.
 - Cierra con una pregunta sencilla que se responda en una palabra.
 - Sin presionar, sin "solo queria saber si...", sin disculparte por escribir.
 - No uses la marca [ASESOR: ...], ni la marca [FOTO: ...], ni la marca [CITA: ...] en este mensaje.
