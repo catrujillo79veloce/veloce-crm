@@ -58,9 +58,46 @@ export async function getOperatorPhones(): Promise<string[]> {
       ? process.env.TELNYX_WHATSAPP_NUMBER ?? ""
       : ""
   )
-  const phones = mergePhones(envPhones(), extra).filter((p) => p !== own)
+  const ownNumbers = await getOwnPhones()
+  const phones = mergePhones(envPhones(), extra).filter(
+    (p) => p !== own && !ownNumbers.includes(p)
+  )
   cache = { at: Date.now(), phones }
   return phones
+}
+
+// ---------------------------------------------------------------------------
+// Veloce's own WhatsApp numbers (the shop number on Telnyx, the bot number on
+// Meta's Cloud API, ...). A message *from* one of them is never a customer:
+// typically it is one of our own alerts landing on the shop phone. Answering
+// it would start a loop between our own numbers. Listed in
+// crm_app_settings.own_whatsapp_numbers (kept out of this public repository)
+// plus TELNYX_WHATSAPP_NUMBER.
+// ---------------------------------------------------------------------------
+
+let ownCache: { at: number; phones: string[] } | null = null
+
+export async function getOwnPhones(): Promise<string[]> {
+  if (ownCache && Date.now() - ownCache.at < CACHE_MS) return ownCache.phones
+  let listed: unknown[] = []
+  try {
+    const { data } = await createAdminClient()
+      .from("crm_app_settings")
+      .select("value")
+      .eq("key", "own_whatsapp_numbers")
+      .maybeSingle()
+    if (Array.isArray(data?.value)) listed = data.value
+  } catch (e) {
+    console.error("[Operators] Could not read own_whatsapp_numbers:", e)
+  }
+  const phones = mergePhones([process.env.TELNYX_WHATSAPP_NUMBER ?? ""], listed)
+  ownCache = { at: Date.now(), phones }
+  return phones
+}
+
+export async function isOwnPhone(phone: string): Promise<boolean> {
+  const p = normalizePhone(phone)
+  return p.length >= 8 && (await getOwnPhones()).includes(p)
 }
 
 export async function isOperatorPhone(phone: string): Promise<boolean> {

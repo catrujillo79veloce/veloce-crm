@@ -33,11 +33,11 @@ import { getLandingCatalog, type ServicePrices } from "@/lib/landing/catalog"
  */
 export const revalidate = 60
 
-const WHATSAPP_NUMBER = "573176354893"
+const WHATSAPP_NUMBER = "573052451204"
 const WHATSAPP_LINK = `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(
   "Hola Veloce! Vengo de Google y me interesa..."
 )}`
-const PHONE_LINK = "tel:+573176354893"
+const PHONE_LINK = "tel:+573052451204"
 const MAPS_LINK =
   "https://www.google.com/maps/search/?api=1&query=Veloce+Cycling+Medellin+El+Poblado"
 const INSTAGRAM_LINK = "https://instagram.com/velocecycling"
@@ -358,7 +358,7 @@ export default async function VeloceLanding() {
                       rel="noopener noreferrer"
                       className="hover:text-veloce-600"
                     >
-                      WhatsApp: +57 317 635 4893
+                      WhatsApp: +57 305 245 1204
                     </a>
                   </p>
                 </div>

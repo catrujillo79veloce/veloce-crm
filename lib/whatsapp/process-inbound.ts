@@ -43,6 +43,7 @@ import {
 import { classifyIntent } from "@/lib/ai/classify-intent"
 import { isLatestInbound, transcribeOutboundAudios } from "@/lib/ai/reply-guards"
 import { applyIntentTag } from "@/lib/ai/apply-intent-tag"
+import { isOwnPhone } from "@/lib/ai/operators"
 
 // Allow up to 60s for AI response generation + WhatsApp send
 
@@ -51,7 +52,6 @@ const ADMIN_PHONE = process.env.ADMIN_ALERT_PHONE ?? "573176354893"
 export async function processWhatsAppMessages(
   messages: ParsedWhatsAppMessage[]
 ): Promise<void> {
-  if (messages.length === 0) return
   if (messages.length === 0) return
 
   const supabase = createAdminClient()
@@ -66,6 +66,14 @@ export async function processWhatsAppMessages(
   for (const msg of messages) {
     try {
       const normalizedPhone = normalizePhone(msg.phone)
+
+      // --- One of our own numbers (e.g. a CRM alert reaching the shop) ---
+      // Never a customer: don't save it as one and never answer it, or our
+      // numbers would end up talking to each other.
+      if (await isOwnPhone(normalizedPhone)) {
+        console.log("[WhatsApp] Ignored message from our own number")
+        continue
+      }
 
       // --- Deduplication ---
       const { data: existing } = await supabase
