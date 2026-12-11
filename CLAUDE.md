@@ -1,7 +1,7 @@
 # CRM de Veloce — contexto para trabajar en este repositorio
 
-Estado al 7 de diciembre de 2026. Este archivo resume qué hace el sistema, qué se
-cambió el 5-6 de diciembre y qué está pendiente. `ESTADO_Y_PLAN.md` (abril) e
+Estado al 11 de diciembre de 2026. Este archivo resume qué hace el sistema, qué se
+ha cambiado y qué está pendiente. `ESTADO_Y_PLAN.md` (abril) e
 `INFORME_AUDITORIA_2026-08-14.md` son históricos: si contradicen esto, vale esto.
 
 No escribir aquí ni en ningún archivo del repositorio llaves, tokens, datos de
@@ -74,6 +74,36 @@ Otras piezas:
   `lib/inbox/voice-recording.ts` (graba mp4/AAC u ogg/opus; webm no sirve para
   WhatsApp).
 
+## WhatsApp: un solo número (desde el 11 de diciembre de 2026)
+
+El WhatsApp de la tienda, **305 245 1204**, es el único número de cara al
+cliente. Está conectado al CRM por **Telnyx con coexistencia**: la tienda sigue
+usando la app WhatsApp Business en el celular (y WhatsApp Web en el PC; la app de
+Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
+
+- Entrada: `app/api/webhooks/telnyx/route.ts` → `lib/whatsapp/process-inbound.ts`
+  (la misma lógica que el webhook de Meta). Lo que la tienda escribe desde la app
+  llega como eco (`lib/whatsapp/process-echo.ts`) y pausa el bot 30 min.
+- Envío: `lib/integrations/telnyx.ts`. Como el número no es de Telnyx, cada envío
+  lleva `TELNYX_MESSAGING_PROFILE_ID` (sin él Telnyx responde 10004 "Invalid
+  source number"). Variables en Vercel: `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`,
+  `TELNYX_WHATSAPP_NUMBER`, `TELNYX_MESSAGING_PROFILE_ID`. `WHATSAPP_PROVIDER`
+  no está puesto.
+- En Telnyx: perfil de mensajería "Veloce CRM WhatsApp" asignado al número y
+  webhook de la cuenta de WhatsApp apuntando a `/api/webhooks/telnyx`.
+- El número viejo del bot (Meta Cloud API directo) sigue vivo solo para quien
+  escriba desde enlaces viejos, y es el que **envía los avisos** a los operadores.
+- Avisos: solo al número de `ADMIN_ALERT_PHONE` (`admin_alert_phones` en la base
+  quedó vacío). No volver a poner el 305 como destino de avisos.
+- Números propios en `crm_app_settings.own_whatsapp_numbers` (+
+  `TELNYX_WHATSAPP_NUMBER`): lo que llegue de ellos se ignora (`isOwnPhone` en
+  `lib/ai/operators.ts`). Existe porque los avisos que caían en el 305 se
+  volvían "clientes" y el bot les contestaba: riesgo de ciclo entre números.
+- Facebook: el 305 es el WhatsApp principal de la página; Instagram también
+  muestra el 305. La web `bicicletasveloce.com` y la página `/veloce` usan el 305.
+- Los anuncios de clic a WhatsApp activos no guardan número propio: usan el
+  principal de la página.
+
 ## Pendientes, en orden
 
 1. **Seguridad (lo hace Carlos, guiado):** rotar la llave de servicio de
@@ -82,11 +112,11 @@ Otras piezas:
    actualizar variables en Vercel de `veloce-crm` y `veloce-cycling` (revisar
    también taller y contable) → redesplegar y probar → revocar la vieja. Después,
    volver privado el repositorio en GitHub.
-2. **Número único de WhatsApp (coexistencia):** rama `telnyx-coexistencia`, sin
-   publicar. Falta que Carlos abra la cuenta en Telnyx, confirme que acepta
-   Colombia y ponga `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`,
-   `TELNYX_WHATSAPP_NUMBER` en Vercel. La rama está atrás de `main`: hay que
-   ponerla al día antes de publicar.
+2. **Número único, cabos sueltos:** confirmar que los clientes de los anuncios
+   de reels entran por el 305; confirmar que los avisos llegan; los eventos
+   `whatsapp.messages` del webhook de la cuenta se registran como "Ignored event"
+   (la entrada real llega por el perfil de mensajería); verificar con tráfico la
+   respuesta deslizando a un aviso bajo Telnyx.
 3. **Estabilidad, parte delicada:** guardar el mensaje entrante antes de
    transcribir/analizar y responder 500 si no se guardó; índices únicos + upsert
    para no duplicar contactos; evitar citas dobles en la agenda (hoy se revisa y
@@ -104,8 +134,7 @@ Otras piezas:
    lint y `eslint.ignoreDuringBuilds`; CI mínimo (lint, tsc, test); `.env.example`;
    tres pantallas de configuración que dicen "guardado" sin guardar; teléfono del
    operador repetido como valor por defecto en varios archivos.
-7. **Dudas abiertas para Carlos:** qué número de WhatsApp debe mostrar la página
-   `/veloce`; si cierran el 25 de diciembre y el 1 de enero; financiación (aún no
+7. **Dudas abiertas para Carlos:** si cierran el 25 de diciembre y el 1 de enero; financiación (aún no
    tiene).
 
 ## Sin verificar con tráfico real
