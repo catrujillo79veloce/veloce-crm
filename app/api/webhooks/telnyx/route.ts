@@ -7,6 +7,10 @@ import {
 } from "@/lib/integrations/telnyx"
 import { processWhatsAppMessages } from "@/lib/whatsapp/process-inbound"
 import { processBusinessAppEcho } from "@/lib/whatsapp/process-echo"
+import {
+  buildTelnyxCapture,
+  storeTelnyxCapture,
+} from "@/lib/integrations/telnyx-capture"
 
 // ---------------------------------------------------------------------------
 // POST /api/webhooks/telnyx
@@ -65,11 +69,13 @@ async function handle(body: any): Promise<void> {
   switch (event.kind) {
     case "inbound":
       await processWhatsAppMessages([event.message])
+      await captureShape(body, event.message.messageId) // TEMPORARY
       return
 
     case "echo": {
       const outcome = await processBusinessAppEcho(createAdminClient(), event.echo)
       console.log("[Telnyx] Business app message:", outcome)
+      await captureShape(body, `echo:${event.echo.messageId}`) // TEMPORARY
       return
     }
 
@@ -86,5 +92,15 @@ async function handle(body: any): Promise<void> {
 
     default:
       console.log("[Telnyx] Ignored event:", event.reason)
+  }
+}
+
+// TEMPORARY: record where Telnyx puts the sender's identity, on the message's
+// own row. See lib/integrations/telnyx-capture.ts; remove with it.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function captureShape(body: any, channelMessageId: string): Promise<void> {
+  const capture = buildTelnyxCapture(body)
+  if (capture) {
+    await storeTelnyxCapture(createAdminClient(), channelMessageId, capture)
   }
 }
