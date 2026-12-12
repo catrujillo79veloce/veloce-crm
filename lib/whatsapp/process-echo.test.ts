@@ -9,16 +9,18 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import { shouldAIReply } from "@/lib/ai/should-reply"
-import { processBusinessAppEcho } from "@/lib/whatsapp/process-echo"
+import { INBOUND_WAITS_MS, processBusinessAppEcho } from "@/lib/whatsapp/process-echo"
 import {
   AWAY,
   CONTACT,
   GREETING,
   appEcho,
   at,
+  botReply,
   contact,
   customerMessage,
   noWait,
+  runningConversation,
   sentBefore,
   world,
 } from "@/lib/test-support/whatsapp-world"
@@ -85,12 +87,67 @@ test("a person replying fast with a short text pauses the bot", async () => {
   assert.equal(theContact(db).ai_enabled, false)
 })
 
-test("a new automatic text not yet seen with other customers pauses, as before", async () => {
-  const db = world({
-    interactions: [...sentBefore(GREETING, 1), customerMessage()],
+test("mid-conversation, a long text pasted 5 s after the customer wrote is a person", async () => {
+  // The same text as the greeting, even: the conversation is not starting.
+  const db = world({ interactions: [...sentBefore(GREETING, 14), ...runningConversation()] })
+  let waits = 0
+  const outcome = await processBusinessAppEcho(db.client, appEcho(GREETING, 5), {
+    sleep: noWait(() => waits++),
   })
-  assert.equal(await processBusinessAppEcho(db.client, appEcho(GREETING, 3)), "saved")
+  assert.equal(outcome, "saved")
+  assert.equal(savedEcho(db)?.channel_metadata.human_reply, true)
   assert.equal(theContact(db).ai_enabled, false)
+  assert.equal(waits, 0, "decided at once, without waiting")
+})
+
+test("a long fast text after the customer wrote minutes ago (no answer yet) is a person", async () => {
+  const db = world({
+    interactions: [customerMessage(-180, "wamid.customer-0"), customerMessage()],
+  })
+  assert.equal(await processBusinessAppEcho(db.client, appEcho(GREETING, 4)), "saved")
+  assert.equal(theContact(db).ai_enabled, false)
+})
+
+test("a long fast text after a person already wrote today is a person", async () => {
+  const db = world({
+    interactions: [
+      {
+        contact_id: CONTACT,
+        type: "whatsapp_message",
+        direction: "outbound",
+        body: "Hola, ¿cómo te fue con la bici?",
+        channel_metadata: { human_reply: true, via: "whatsapp_business_app" },
+        occurred_at: at(-3 * 3600),
+      },
+      customerMessage(),
+    ],
+  })
+  assert.equal(await processBusinessAppEcho(db.client, appEcho(GREETING, 4)), "saved")
+  assert.equal(theContact(db).ai_enabled, false)
+})
+
+test("a few quick messages from a new customer still count as the start", async () => {
+  const db = world({
+    interactions: [customerMessage(-20, "wamid.customer-0"), customerMessage()],
+  })
+  assert.equal(await processBusinessAppEcho(db.client, appEcho(GREETING, 3)), "automatic")
+})
+
+test("yesterday's conversation does not count: over 24 h ago it starts again", async () => {
+  const db = world({
+    interactions: [
+      customerMessage(-30 * 3600, "wamid.customer-0"),
+      { ...botReply(0), occurred_at: at(-30 * 3600 + 20) },
+      customerMessage(),
+    ],
+  })
+  assert.equal(await processBusinessAppEcho(db.client, appEcho(GREETING, 3)), "automatic")
+})
+
+test("a brand-new greeting nobody else got yet is automatic from its first customer", async () => {
+  const db = world({ interactions: [customerMessage()] })
+  assert.equal(await processBusinessAppEcho(db.client, appEcho(GREETING, 3)), "automatic")
+  assert.equal(theContact(db).ai_enabled, true)
 })
 
 test("the customer's message saved a moment after the greeting arrives: still automatic", async () => {
@@ -101,6 +158,27 @@ test("the customer's message saved a moment after the greeting arrives: still au
   })
 
   const outcome = await processBusinessAppEcho(db.client, appEcho(GREETING, 3), { sleep })
+  assert.equal(outcome, "automatic")
+  assert.equal(theContact(db).ai_enabled, true)
+})
+
+test("a photo as the first message, saved ~15 s late: the greeting is still automatic", async () => {
+  // The photo is downloaded and described before it is saved; what counts is
+  // when it was sent (WhatsApp time), not when it was saved.
+  const db = world({ interactions: [] })
+  let waited = 0
+  const sleep = async (ms: number) => {
+    waited += ms
+    if (waited >= 12_000 && !db.table("crm_interactions").some((r) => r.direction === "inbound")) {
+      db.table("crm_interactions").push({
+        ...customerMessage(),
+        body: "",
+        media_type: "image",
+        created_at: at(16),
+      })
+    }
+  }
+  const outcome = await processBusinessAppEcho(db.client, appEcho(GREETING, 4), { sleep })
   assert.equal(outcome, "automatic")
   assert.equal(theContact(db).ai_enabled, true)
 })
@@ -126,11 +204,11 @@ test("no customer message ever shows up: treated as a person", async () => {
     sleep: noWait(() => waits++),
   })
   assert.equal(outcome, "saved")
-  assert.equal(waits, 3, "looked again a few times before deciding")
+  assert.equal(waits, INBOUND_WAITS_MS.length, "looked again a few times before deciding")
   assert.equal(theContact(db).ai_enabled, false)
 })
 
-test("a person's message never waits", async () => {
+test("a short message from the phone never waits", async () => {
   const db = world()
   let waits = 0
   await processBusinessAppEcho(db.client, appEcho("Ya te mando fotos", 30), {

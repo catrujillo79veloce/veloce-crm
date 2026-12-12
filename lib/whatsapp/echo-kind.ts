@@ -11,40 +11,48 @@
 // most new customers: between 11 and 12 Dec 2026, 15 new customers got one and
 // the bot answered only 3. At night some waited ~15 h for a person.
 //
-// The rule, from every echo stored up to 12 Dec 2026 (20 automatic, 134 typed):
-// an echo is automatic only when ALL of these hold.
+// The rule, from every echo stored up to 12 Dec 2026 (23 automatic, 137
+// typed): an echo is automatic only when ALL of these hold.
 //
-//   1. It left within AUTO_MAX_SECONDS of a message from that customer.
-//      Automatic ones: always 2–6 s. A person answering a new customer: never
-//      under 20 s; the fastest typed echo of all was 8 s ("Hola claro que sí"),
-//      a one-off text inside a running conversation.
-//   2. It is long: at least AUTO_MIN_LENGTH characters. The automatic texts
-//      have 95 and 330. Texts people repeat ("Hola buenos días", "Cómo podemos
-//      ayudarte", a pasted price) are 49 at most.
-//   3. The very same text already went to AUTO_MIN_OTHER_CUSTOMERS other
-//      customers. Automatic texts repeat word for word (one went to 14
-//      customers, the other to 6).
+//   1. The conversation is just starting: in the 24 h before, nothing went to
+//      this customer on WhatsApp (except the app's own automatic messages) and
+//      the customer wrote nothing older than OPENING_GRACE_SECONDS. All 23
+//      automatic ones; none of the 137 typed (people answer after the bot or
+//      after 20 s or more).
+//   2. It left within AUTO_MAX_SECONDS of the customer's message. Automatic
+//      ones: always 2–6 s. A person answering a new customer: never under
+//      20 s; the fastest typed echo of all was 8 s, inside a running chat.
+//   3. It is long: at least AUTO_MIN_LENGTH characters. The automatic texts
+//      have 95 and 330. People's texts that fast or that repeated: 49 at most.
 //
-// Anything else counts as a person. Getting it wrong that way only costs what
-// happened before this rule (the bot waits 30 min); getting it wrong the other
-// way would have the bot talk over someone from the shop. Photos, audios and
-// files are always a person: their placeholder text is short and in brackets.
+// Anything else counts as a person and pauses the bot. Wrongly pausing costs
+// what happened before this rule (the bot waits 30 min); wrongly not pausing
+// has the bot talk over someone from the shop, which rules 1 and 2 make
+// require a reply typed or picked within 10 s of a brand-new customer's first
+// message. Photos, audios and files are always a person: their placeholder
+// text is short and in brackets.
+//
+// The same text repeating across customers was a fourth condition at first. It
+// protected nothing the first two do not (a saved quick reply repeats too) and
+// cost the first customers of every new ad's welcome message, so it is gone.
 // ---------------------------------------------------------------------------
 
 export const AUTO_MAX_SECONDS = 10
 export const AUTO_MIN_LENGTH = 60
-export const AUTO_MIN_OTHER_CUSTOMERS = 2
+/** A burst of messages from the customer still counts as the start. */
+export const OPENING_GRACE_SECONDS = 30
+export const OPENING_LOOKBACK_HOURS = 24
 
 /** What the echo looked like, gathered from the database. */
 export interface EchoFacts {
   text: string
+  /** Rule 1: the conversation is just starting. */
+  conversationOpening: boolean
   /**
    * Seconds from the customer's latest message to this echo (both WhatsApp
-   * timestamps). null when the customer wrote nothing in the last few seconds.
+   * timestamps). null when that message is not known.
    */
   secondsAfterCustomer: number | null
-  /** Other customers who already received exactly this text from the app. */
-  sameTextOtherCustomers: number
 }
 
 /** A file sent from the phone is stored as "[image enviado desde el celular]". */
@@ -53,7 +61,7 @@ function isMediaPlaceholder(text: string): boolean {
 }
 
 /**
- * Rule 2 alone: the only check that needs no database, so the others are
+ * Rule 3 alone: the only check that needs no database, so the others are
  * looked up just for texts that pass it.
  */
 export function couldBeAutomatic(text: string): boolean {
@@ -63,10 +71,10 @@ export function couldBeAutomatic(text: string): boolean {
 export function isAutomaticEcho(facts: EchoFacts): boolean {
   const s = facts.secondsAfterCustomer
   return (
+    facts.conversationOpening &&
     s !== null &&
     s >= 0 &&
     s <= AUTO_MAX_SECONDS &&
-    couldBeAutomatic(facts.text) &&
-    facts.sameTextOtherCustomers >= AUTO_MIN_OTHER_CUSTOMERS
+    couldBeAutomatic(facts.text)
   )
 }

@@ -7,7 +7,11 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { buildAIInput, toConversationHistory } from "@/lib/ai/build-ai-input"
+import {
+  APP_AUTOMATIC_MESSAGE_LABEL,
+  buildAIInput,
+  toConversationHistory,
+} from "@/lib/ai/build-ai-input"
 import { extractFirstAttachment } from "@/lib/integrations/instagram"
 
 test("a shared reel reaches the bot with its caption", () => {
@@ -153,4 +157,35 @@ test("history carries voice notes sent by the team", () => {
   assert.match(history[0].content, /no conoces su contenido/)
   assert.match(history[1].content, /Te la dejo en diez millones/)
   assert.equal(history[2].content, "listo, me sirve")
+})
+
+test("the WhatsApp Business app's greeting is not presented as the bot's own words", () => {
+  const greeting = "¡Hola! Gracias por escribirnos. Cuéntanos qué bici te interesa."
+  const history = toConversationHistory(
+    [
+      {
+        direction: "outbound",
+        body: greeting,
+        channel_metadata: { automated: true, via: "whatsapp_business_app" },
+      },
+      { direction: "inbound", body: "Hola, info", channel_message_id: "wamid.1" },
+    ],
+    "wamid.1"
+  )
+  assert.equal(history.length, 1)
+  assert.equal(history[0].role, "assistant")
+  assert.ok(history[0].content.startsWith(APP_AUTOMATIC_MESSAGE_LABEL))
+  assert.match(history[0].content, /No lo escribiste tu/)
+  assert.ok(history[0].content.endsWith(greeting))
+})
+
+test("what a person typed on the shop phone stays as it was", () => {
+  const history = toConversationHistory([
+    {
+      direction: "outbound",
+      body: "Sí la tenemos en talla M",
+      channel_metadata: { human_reply: true, via: "whatsapp_business_app" },
+    },
+  ])
+  assert.equal(history[0].content, "Sí la tenemos en talla M")
 })

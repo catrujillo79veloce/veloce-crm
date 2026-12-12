@@ -23,6 +23,7 @@ import {
 } from "@/lib/ai/escalation"
 import { formatReplyForChannel } from "@/lib/ai/format-reply"
 import { normalizePhone } from "@/lib/utils"
+import { historyWithAppGreeting } from "@/lib/whatsapp/app-greeting"
 import { generateAgentResponse } from "@/lib/ai/veloce-agent"
 import { detectHotMessage, sendHotAlert } from "@/lib/ai/hot-detector"
 import { notifyAdminOfNewMessage, alertAdminSystemFailure } from "@/lib/ai/notify-admin"
@@ -39,6 +40,7 @@ import {
   describeInbound,
   HISTORY_COLUMNS,
   toConversationHistory,
+  type HistoryRow,
 } from "@/lib/ai/build-ai-input"
 import { classifyIntent } from "@/lib/ai/classify-intent"
 import { replyStillWanted, transcribeOutboundAudios } from "@/lib/ai/reply-guards"
@@ -321,24 +323,49 @@ export async function processWhatsAppMessages(
         continue
       }
 
+      // TEMPORARY — customers WhatsApp shows only by an internal id (16
+      // digits, not a phone number; 8 contacts on 12 Dec 2026). Every send to
+      // them fails (Telnyx 40310), so generating a reply only spent the AI
+      // call and could leave a [CITA] in the agenda and an [ASESOR] alert for
+      // a customer who never got the answer. The team still gets the
+      // new-message alert above. The session working on these ids (branch
+      // claude/quirky-thompson-42768a) removes this once it can answer them.
+      if (normalizedPhone.replace(/\D/g, "").length > 15) {
+        console.log(
+          `[WhatsApp] AI skipped for ${contactId} — reason=invalid_recipient`
+        )
+        continue
+      }
+
       // --- Get conversation history for context ---
       // Voice notes the team sent from the inbox: let the bot read them.
       await transcribeOutboundAudios(supabase, contactId, "whatsapp_message")
 
-      const { data: history } = await supabase
-        .from("crm_interactions")
-        .select(HISTORY_COLUMNS)
-        .eq("contact_id", contactId)
-        .eq("type", "whatsapp_message")
-        .order("occurred_at", { ascending: false })
-        .limit(10)
+      const readHistory = async (): Promise<HistoryRow[]> => {
+        const { data } = await supabase
+          .from("crm_interactions")
+          .select(HISTORY_COLUMNS)
+          .eq("contact_id", contactId)
+          .eq("type", "whatsapp_message")
+          .order("occurred_at", { ascending: false })
+          .limit(10)
+        return (data ?? []) as HistoryRow[]
+      }
+      let history = await readHistory()
+      // On the shop number the WhatsApp Business app greets a new customer by
+      // itself, a few seconds after their first message: let the bot see that
+      // greeting before answering, so it does not greet them all over again.
+      if (msg.provider === "telnyx") {
+        history = await historyWithAppGreeting(supabase, {
+          rows: history,
+          current: { messageId: msg.messageId, occurredAt },
+          readHistory,
+        })
+      }
 
       // Fetch the most RECENT 10, then restore chronological order. (Ascending
       // + limit returned the oldest 10, so the bot never saw recent turns.)
-      const conversationHistory = toConversationHistory(
-        history ?? [],
-        msg.messageId
-      )
+      const conversationHistory = toConversationHistory(history, msg.messageId)
 
       // --- Generate AI response ---
       // When the message is media-only, give the bot context from

@@ -43,6 +43,23 @@ export function customerMessage(seconds = 0, id = CUSTOMER_MESSAGE_ID): Row {
   }
 }
 
+/** The bot's answer to the customer, `seconds` after their message. */
+export function botReply(seconds: number): Row {
+  return {
+    contact_id: CONTACT,
+    type: "whatsapp_message",
+    direction: "outbound",
+    body: "¡Hola! Claro, te cuento de esa bici.",
+    channel_metadata: { ai_generated: true },
+    occurred_at: at(seconds),
+  }
+}
+
+/** A conversation already going: customer 5 min ago, bot answer, new message now. */
+export function runningConversation(): Row[] {
+  return [customerMessage(-300, "wamid.customer-0"), botReply(-290), customerMessage()]
+}
+
 export function contact(overrides: Row = {}): Row {
   return {
     id: CONTACT,
@@ -55,7 +72,7 @@ export function contact(overrides: Row = {}): Row {
   }
 }
 
-/** The app already sent `text` to `customers` other people. */
+/** The app already sent `text` to `customers` other people (it no longer matters). */
 export function sentBefore(text: string, customers: number): Row[] {
   return Array.from({ length: customers }, (_, i) => ({
     contact_id: `contact-earlier-${i}`,

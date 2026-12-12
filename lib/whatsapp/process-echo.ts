@@ -22,7 +22,8 @@ import type { createAdminClient } from "@/lib/supabase/admin"
 import { normalizePhone } from "@/lib/utils"
 import {
   AUTO_MAX_SECONDS,
-  AUTO_MIN_OTHER_CUSTOMERS,
+  OPENING_GRACE_SECONDS,
+  OPENING_LOOKBACK_HOURS,
   couldBeAutomatic,
   isAutomaticEcho,
 } from "@/lib/whatsapp/echo-kind"
@@ -31,12 +32,15 @@ type AdminClient = ReturnType<typeof createAdminClient>
 
 /**
  * The customer's own message travels in a separate webhook processed in
- * parallel, so it is sometimes saved a moment after the app's automatic reply
- * to it arrives here (2 of the first 20, by 60–160 ms). Before deciding, look
- * again a few times — only for texts that could be automatic at all.
+ * parallel, so it can be saved after the app's automatic reply to it arrives
+ * here. Its contact is created as soon as its webhook lands (text: 6 s after
+ * the WhatsApp time, 15 s at worst); the message itself only once a photo or a
+ * voice note has been downloaded and read (up to 20 s). These waits cover
+ * that, and only happen for a long text at the start of a conversation: a
+ * person's reply in a running chat is decided at once.
  */
-const LOOK_AGAIN_TIMES = 3
-const LOOK_AGAIN_MS = 1000
+export const CONTACT_WAITS_MS = [1000, 1000, 2000, 3000]
+export const INBOUND_WAITS_MS = [1000, 1000, 1000, 2000, 2000, 3000, 3000, 3000, 4000]
 
 export interface EchoOptions {
   /** Injected by tests; waits for real otherwise. */
@@ -67,8 +71,9 @@ export async function processBusinessAppEcho(
 
   let contactIds = await contactsFor(supabase, phone)
   // A brand-new customer's contact can also still be on its way.
-  for (let i = 0; contactIds.length === 0 && mayBeAutomatic && i < LOOK_AGAIN_TIMES; i++) {
-    await sleep(LOOK_AGAIN_MS)
+  for (const ms of mayBeAutomatic ? CONTACT_WAITS_MS : []) {
+    if (contactIds.length > 0) break
+    await sleep(ms)
     contactIds = await contactsFor(supabase, phone)
   }
   // Someone the CRM has never seen (a supplier, a friend): nothing to track.
@@ -122,63 +127,78 @@ async function isAutomatic(
   contactIds: string[],
   sleep: (ms: number) => Promise<void>
 ): Promise<boolean> {
-  const sameTextOtherCustomers = await otherCustomersWithText(
-    supabase,
-    echo.text,
-    contactIds
-  )
-  // Not a known automatic text: a person, without waiting for anything.
-  if (sameTextOtherCustomers < AUTO_MIN_OTHER_CUSTOMERS) return false
+  const echoMs = Date.parse(echo.occurredAt)
+  if (Number.isNaN(echoMs)) return false
 
-  let secondsAfterCustomer = await secondsSinceCustomerWrote(supabase, echo, contactIds)
-  for (let i = 0; secondsAfterCustomer === null && i < LOOK_AGAIN_TIMES; i++) {
-    await sleep(LOOK_AGAIN_MS)
-    secondsAfterCustomer = await secondsSinceCustomerWrote(supabase, echo, contactIds)
+  // A running conversation: a person, decided without waiting for anything.
+  if (!(await conversationOpening(supabase, contactIds, echoMs))) return false
+
+  let secondsAfterCustomer = await secondsSinceCustomerWrote(supabase, echoMs, contactIds)
+  for (const ms of INBOUND_WAITS_MS) {
+    if (secondsAfterCustomer !== null) break
+    await sleep(ms)
+    secondsAfterCustomer = await secondsSinceCustomerWrote(supabase, echoMs, contactIds)
   }
 
   return isAutomaticEcho({
     text: echo.text,
+    conversationOpening: true,
     secondsAfterCustomer,
-    sameTextOtherCustomers,
   })
 }
 
-/** How many other customers already got exactly this text from the app. */
-async function otherCustomersWithText(
+/**
+ * Rule 1 of echo-kind.ts: in the OPENING_LOOKBACK_HOURS before the echo,
+ * nothing went to the customer on WhatsApp but the app's own automatic
+ * messages, and the customer wrote nothing older than OPENING_GRACE_SECONDS.
+ * Anything unreadable counts as a running conversation (= a person).
+ */
+async function conversationOpening(
   supabase: AdminClient,
-  text: string,
-  contactIds: string[]
-): Promise<number> {
-  const { data, error } = await supabase
+  contactIds: string[],
+  echoMs: number
+): Promise<boolean> {
+  const since = new Date(echoMs - OPENING_LOOKBACK_HOURS * 3_600_000).toISOString()
+
+  const sent = await supabase
     .from("crm_interactions")
-    .select("contact_id")
+    .select("channel_metadata")
+    .in("contact_id", contactIds)
     .eq("type", "whatsapp_message")
     .eq("direction", "outbound")
-    .eq("channel_metadata->>via", "whatsapp_business_app")
-    .eq("body", text)
-    .limit(50)
-  // Unreadable = unknown = a person (the bot waits; it never talks over anyone).
-  if (error || !data) return 0
-  const others = new Set(
-    data
-      .map((r) => r.contact_id as string)
-      .filter((id) => !contactIds.includes(id))
-  )
-  return others.size
+    .gt("occurred_at", since)
+    .lt("occurred_at", new Date(echoMs).toISOString())
+    .limit(20)
+  if (sent.error || !sent.data) return false
+  const somethingReal = sent.data.some((row) => {
+    const meta = (row.channel_metadata ?? {}) as Record<string, unknown>
+    return meta.automated !== true
+  })
+  if (somethingReal) return false
+
+  const earlier = await supabase
+    .from("crm_interactions")
+    .select("id")
+    .in("contact_id", contactIds)
+    .eq("type", "whatsapp_message")
+    .eq("direction", "inbound")
+    .gt("occurred_at", since)
+    .lt("occurred_at", new Date(echoMs - OPENING_GRACE_SECONDS * 1000).toISOString())
+    .limit(1)
+  if (earlier.error || !earlier.data) return false
+  return earlier.data.length === 0
 }
 
 /**
  * Seconds from the customer's latest message to the echo, using the WhatsApp
- * time of both. null when the customer wrote nothing in the AUTO_MAX_SECONDS
- * before it.
+ * time of both (not when either was saved: a photo is saved ~15 s late). null
+ * when the customer wrote nothing in the AUTO_MAX_SECONDS before it.
  */
 async function secondsSinceCustomerWrote(
   supabase: AdminClient,
-  echo: BusinessAppEcho,
+  echoMs: number,
   contactIds: string[]
 ): Promise<number | null> {
-  const echoMs = Date.parse(echo.occurredAt)
-  if (Number.isNaN(echoMs)) return null
   const { data, error } = await supabase
     .from("crm_interactions")
     .select("occurred_at")
