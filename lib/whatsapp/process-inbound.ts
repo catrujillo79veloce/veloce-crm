@@ -44,6 +44,7 @@ import { classifyIntent } from "@/lib/ai/classify-intent"
 import { isLatestInbound, transcribeOutboundAudios } from "@/lib/ai/reply-guards"
 import { applyIntentTag } from "@/lib/ai/apply-intent-tag"
 import { isOwnPhone } from "@/lib/ai/operators"
+import { sendFailureAlert } from "@/lib/integrations/send-failures"
 
 // Allow up to 60s for AI response generation + WhatsApp send
 
@@ -466,12 +467,13 @@ export async function processWhatsAppMessages(
         console.log("[WhatsApp] AI replied to:", contactId)
       } else {
         console.error("[WhatsApp] Failed to send reply to:", normalizedPhone, sent.error)
-        // Token / permission errors mean the channel is broken — alert, don't
-        // just log (an expired token silently kills every reply otherwise).
-        if ([190, 200, 463, 467].includes(Number(sent.errorCode))) {
+        // A broken channel (expired Meta token, bad Telnyx key, no balance…)
+        // must reach a person — otherwise every reply fails in silence.
+        const failure = sendFailureAlert(sent.errorCode, via.provider)
+        if (failure) {
           await alertAdminSystemFailure(
-            "Envío de WhatsApp fallando",
-            `No se pudo enviar la respuesta del bot: ${sent.error}. Probablemente el token de Meta expiró — renuévalo en Business Manager.`
+            failure.kind,
+            `No se pudo enviar la respuesta del bot: ${sent.error}. ${failure.hint}`
           )
         }
       }

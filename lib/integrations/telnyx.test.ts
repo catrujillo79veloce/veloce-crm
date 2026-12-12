@@ -8,7 +8,12 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import crypto from "node:crypto"
 
-import { parseTelnyxWebhook, verifyTelnyxSignature } from "@/lib/integrations/telnyx"
+import {
+  checkTelnyxHealth,
+  parseTelnyxError,
+  parseTelnyxWebhook,
+  verifyTelnyxSignature,
+} from "@/lib/integrations/telnyx"
 
 function signedRequest(rawBody: string, at: Date) {
   const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519")
@@ -138,4 +143,157 @@ test("SMS, edits and unknown events are ignored", () => {
     "ignored"
   )
   assert.equal(parseTelnyxWebhook({}).kind, "ignored")
+})
+
+// --- Knowing when Telnyx fails -------------------------------------------
+
+test("a send error keeps Telnyx's code; without one, the HTTP status stands in", () => {
+  const invalidTo = parseTelnyxError(
+    JSON.stringify({
+      errors: [
+        {
+          code: "40310",
+          title: "Invalid 'to' address",
+          detail: "The 'to' address should be a single valid number.",
+        },
+      ],
+    }),
+    400
+  )
+  assert.equal(invalidTo.errorCode, "40310")
+  assert.match(invalidTo.error, /single valid number/)
+
+  assert.equal(parseTelnyxError("<html>Unauthorized</html>", 401).errorCode, "http_401")
+})
+
+test("a message Telnyx accepted but could not deliver is reported", () => {
+  const event = parseTelnyxWebhook({
+    data: {
+      event_type: "message.finalized",
+      payload: {
+        id: "tx-out-1",
+        type: "WHATSAPP",
+        direction: "outbound",
+        to: [{ phone_number: "+573001112233", status: "delivery_failed" }],
+        errors: [{ code: "20100", title: "Insufficient Funds" }],
+      },
+    },
+  })
+  assert.deepEqual(event, {
+    kind: "send_failed",
+    telnyxId: "tx-out-1",
+    status: "delivery_failed",
+    code: "20100",
+    title: "Insufficient Funds",
+  })
+})
+
+test("a delivered message is not a failure", () => {
+  const event = parseTelnyxWebhook({
+    data: {
+      event_type: "message.finalized",
+      payload: {
+        id: "tx-out-2",
+        type: "WHATSAPP",
+        to: [{ phone_number: "+573001112233", status: "delivered" }],
+        errors: [],
+      },
+    },
+  })
+  assert.equal(event.kind, "ignored")
+})
+
+function fakeFetch(routes: Record<string, { status: number; body: unknown }>) {
+  return async (url: string) => {
+    const hit = Object.entries(routes).find(([path]) => url.endsWith(path))
+    if (!hit) throw new Error(`unexpected ${url}`)
+    return new Response(JSON.stringify(hit[1].body), { status: hit[1].status })
+  }
+}
+
+function withTelnyxEnv<T>(env: Record<string, string | undefined>, fn: () => Promise<T>) {
+  const keys = ["TELNYX_API_KEY", "TELNYX_MESSAGING_PROFILE_ID"]
+  const saved = keys.map((k) => process.env[k])
+  for (const k of keys) {
+    if (env[k] === undefined) delete process.env[k]
+    else process.env[k] = env[k]
+  }
+  return fn().finally(() =>
+    keys.forEach((k, i) => {
+      if (saved[i] === undefined) delete process.env[k]
+      else process.env[k] = saved[i]
+    })
+  )
+}
+
+test("health: a working key, money and an enabled profile are all OK", async () => {
+  const checks = await withTelnyxEnv(
+    { TELNYX_API_KEY: "k", TELNYX_MESSAGING_PROFILE_ID: "p1" },
+    () =>
+      checkTelnyxHealth(
+        fakeFetch({
+          "/balance": {
+            status: 200,
+            body: { data: { balance: "12.50", available_credit: "12.50", currency: "USD" } },
+          },
+          "/messaging_profiles/p1": { status: 200, body: { data: { id: "p1", enabled: true } } },
+        })
+      )
+  )
+  assert.deepEqual(checks, {
+    TELNYX_TEST: "OK",
+    TELNYX_BALANCE: "OK (12.50 USD)",
+    TELNYX_PROFILE: "OK",
+  })
+})
+
+test("health: a revoked key, an empty account or a disabled profile fail", async () => {
+  const badKey = await withTelnyxEnv(
+    { TELNYX_API_KEY: "k", TELNYX_MESSAGING_PROFILE_ID: "p1" },
+    () =>
+      checkTelnyxHealth(
+        fakeFetch({
+          "/balance": {
+            status: 401,
+            body: { errors: [{ code: "20002", title: "API Key revoked" }] },
+          },
+          "/messaging_profiles/p1": {
+            status: 401,
+            body: { errors: [{ code: "20002", title: "API Key revoked" }] },
+          },
+        })
+      )
+  )
+  assert.match(badKey.TELNYX_TEST, /^FAIL: .*revoked.*20002/)
+
+  const broke = await withTelnyxEnv(
+    { TELNYX_API_KEY: "k", TELNYX_MESSAGING_PROFILE_ID: "p1" },
+    () =>
+      checkTelnyxHealth(
+        fakeFetch({
+          "/balance": {
+            status: 200,
+            body: { data: { balance: "-0.40", available_credit: "-0.40", currency: "USD" } },
+          },
+          "/messaging_profiles/p1": { status: 200, body: { data: { enabled: false } } },
+        })
+      )
+  )
+  assert.match(broke.TELNYX_BALANCE, /^FAIL: sin saldo/)
+  assert.equal(broke.TELNYX_PROFILE, "FAIL: perfil de mensajería desactivado")
+
+  const noProfile = await withTelnyxEnv({ TELNYX_API_KEY: "k" }, () =>
+    checkTelnyxHealth(
+      fakeFetch({
+        "/balance": {
+          status: 200,
+          body: { data: { available_credit: "5.00", currency: "USD" } },
+        },
+      })
+    )
+  )
+  assert.equal(noProfile.TELNYX_PROFILE, "FAIL: falta TELNYX_MESSAGING_PROFILE_ID")
+
+  const noKey = await withTelnyxEnv({}, () => checkTelnyxHealth(fakeFetch({})))
+  assert.deepEqual(noKey, { TELNYX_TEST: "FAIL: falta TELNYX_API_KEY" })
 })
