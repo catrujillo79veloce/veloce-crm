@@ -22,7 +22,12 @@ import {
   isAdminPhone,
 } from "@/lib/ai/escalation"
 import { formatReplyForChannel } from "@/lib/ai/format-reply"
-import { normalizePhone } from "@/lib/utils"
+import { isWhatsAppUserId, normalizePhone } from "@/lib/utils"
+import {
+  findWhatsAppContact,
+  HIDDEN_NUMBER_NAME,
+  newWhatsAppContact,
+} from "@/lib/whatsapp/contact-address"
 import { generateAgentResponse } from "@/lib/ai/veloce-agent"
 import { detectHotMessage, sendHotAlert } from "@/lib/ai/hot-detector"
 import { notifyAdminOfNewMessage, alertAdminSystemFailure } from "@/lib/ai/notify-admin"
@@ -104,29 +109,19 @@ export async function processWhatsAppMessages(
       // --- Upsert contact ---
       let contactId: string
 
-      const { data: existingContact } = await supabase
-        .from("crm_contacts")
-        .select("id")
-        .eq("whatsapp_phone", normalizedPhone)
-        .limit(1)
+      const existingContactId = await findWhatsAppContact(supabase, normalizedPhone)
 
-      if (existingContact && existingContact.length > 0) {
-        contactId = existingContact[0].id
+      if (existingContactId) {
+        contactId = existingContactId
         await supabase
           .from("crm_contacts")
           .update({ updated_at: new Date().toISOString() })
           .eq("id", contactId)
       } else {
-        const firstName = msg.senderName?.split(" ")[0] ?? normalizedPhone
-        const lastName = msg.senderName?.split(" ").slice(1).join(" ") ?? ""
-
         const { data: newContact, error: contactError } = await supabase
           .from("crm_contacts")
           .insert({
-            first_name: firstName,
-            last_name: lastName,
-            whatsapp_phone: normalizedPhone,
-            phone: normalizedPhone,
+            ...newWhatsAppContact(normalizedPhone, msg.senderName),
             source: "whatsapp",
             // Attribution: which ad brought this person in
             source_detail: msg.referral
@@ -265,7 +260,11 @@ export async function processWhatsAppMessages(
         mediaType,
       })
       const detection = detectHotMessage(alertText)
-      const contactName = msg.senderName ?? normalizedPhone
+      const contactName =
+        msg.senderName ??
+        (isWhatsAppUserId(normalizedPhone)
+          ? `${HIDDEN_NUMBER_NAME.first_name} ${HIDDEN_NUMBER_NAME.last_name}`
+          : normalizedPhone)
       // Surface the originating ad in admin notifications
       const messageForAlerts = msg.referral
         ? `${alertText}\n📣 Viene de la pauta: ${msg.referral.headline ?? "Click-to-WhatsApp"}`

@@ -58,7 +58,22 @@ export function formatRelativeTime(date: string | Date, locale = "es"): string {
   return formatDate(d, locale)
 }
 
+/**
+ * WhatsApp's business-scoped user id (BSUID): what WhatsApp gives instead of
+ * the phone for a customer who hides their number. Two-letter country, ".",
+ * optionally "ENT.", then up to 128 letters and digits ("CO.2433…"). It is
+ * an address in its own right: Telnyx sends to it as is.
+ */
+export function isWhatsAppUserId(value: string): boolean {
+  return /^[A-Z]{2}\.(?:ENT\.)?[A-Za-z0-9]{1,128}$/.test(value.trim())
+}
+
+/**
+ * The one way a WhatsApp address is stored and compared (whatsapp_phone):
+ * a phone as "+57…" (or its digits), a WhatsApp user id untouched.
+ */
 export function normalizePhone(phone: string): string {
+  if (isWhatsAppUserId(phone)) return phone.trim()
   let cleaned = phone.replace(/[^\d+]/g, "")
   if (cleaned.startsWith("3") && cleaned.length === 10) {
     cleaned = "+57" + cleaned
@@ -66,6 +81,16 @@ export function normalizePhone(phone: string): string {
     cleaned = "+" + cleaned
   }
   return cleaned
+}
+
+/**
+ * wa.me link to a WhatsApp address, or null when it is no phone: a WhatsApp
+ * user id, or the 16-digit form such ids were once stored in.
+ */
+export function whatsappLink(address: string | null | undefined): string | null {
+  if (!address || isWhatsAppUserId(address)) return null
+  const digits = address.replace(/\D/g, "")
+  return digits.length >= 8 && digits.length <= 15 ? `https://wa.me/${digits}` : null
 }
 
 export function getInitials(firstName: string, lastName?: string): string {

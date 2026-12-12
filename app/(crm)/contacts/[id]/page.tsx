@@ -19,6 +19,7 @@ import { ContactDetailView } from "@/components/contacts/ContactDetailView"
 import MergeContactButton from "@/components/contacts/MergeContactButton"
 import { Button } from "@/components/ui"
 import type { CustomerBike } from "@/lib/types"
+import { whatsappLink } from "@/lib/utils"
 
 interface ContactDetailPageProps {
   params: { id: string }
@@ -65,9 +66,8 @@ export default async function ContactDetailPage({
 
   const bikes: CustomerBike[] = (bikesResp.data ?? []) as CustomerBike[]
 
-  const waLink = contact.whatsapp_phone
-    ? `https://wa.me/${contact.whatsapp_phone.replace(/[^0-9]/g, "")}`
-    : null
+  // None for a customer who hides their number (no phone to open).
+  const waLink = whatsappLink(contact.whatsapp_phone)
 
   const phoneLink = contact.phone ? `tel:${contact.phone}` : null
 

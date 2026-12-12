@@ -15,6 +15,7 @@ import { pauseAIForContact } from "@/lib/ai/should-reply"
 import type { BusinessAppEcho } from "@/lib/integrations/telnyx"
 import type { createAdminClient } from "@/lib/supabase/admin"
 import { normalizePhone } from "@/lib/utils"
+import { findWhatsAppContact } from "@/lib/whatsapp/contact-address"
 
 type AdminClient = ReturnType<typeof createAdminClient>
 
@@ -25,19 +26,15 @@ export async function processBusinessAppEcho(
   // The operator's own chat with the shop number is not a customer thread.
   if (await isAdminPhone(echo.to)) return "skipped"
 
-  const phone = normalizePhone(echo.to)
-  const { data: contact } = await supabase
-    .from("crm_contacts")
-    .select("id")
-    .eq("whatsapp_phone", phone)
-    .limit(1)
-    .maybeSingle()
+  // Same lookup as the inbound webhook, so a customer who hides their number
+  // (WhatsApp user id instead of a phone) is found here too.
+  const contactId = await findWhatsAppContact(supabase, normalizePhone(echo.to))
 
   // Someone the CRM has never seen (a supplier, a friend): nothing to track.
-  if (!contact) return "unknown_contact"
+  if (!contactId) return "unknown_contact"
 
   const { error } = await supabase.from("crm_interactions").insert({
-    contact_id: contact.id,
+    contact_id: contactId,
     type: "whatsapp_message",
     direction: "outbound",
     body: echo.text,
@@ -56,6 +53,6 @@ export async function processBusinessAppEcho(
     return "skipped"
   }
 
-  await pauseAIForContact(supabase, contact.id as string)
+  await pauseAIForContact(supabase, contactId)
   return "saved"
 }

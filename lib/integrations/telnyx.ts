@@ -17,12 +17,14 @@
 //   WHATSAPP_PROVIDER=telnyx  — makes Telnyx the default for alerts,
 //                               follow-ups and other bot-initiated sends
 //
-// NOTE: written from Telnyx's documentation, before an account existed. The
-// field names are read defensively; the first real webhook should be checked
-// against parseTelnyxWebhook.
+// NOTE: written from Telnyx's documentation, before an account existed, and
+// checked against real webhooks in December 2026 for who wrote (phone, or
+// WhatsApp user id for customers who hide their number). Telnyx's
+// message.received never carries the customer's profile name.
 // ---------------------------------------------------------------------------
 
 import crypto from "node:crypto"
+import { isWhatsAppUserId } from "@/lib/utils"
 import type {
   MessageReferral,
   ParsedWhatsAppMessage,
@@ -35,9 +37,19 @@ const SIGNATURE_TOLERANCE_SECONDS = 5 * 60
 /** DER prefix that turns a raw 32-byte Ed25519 key into an SPKI public key. */
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex")
 
-function toE164(phone: string): string {
-  const digits = phone.replace(/\D/g, "")
+/**
+ * A WhatsApp address as Telnyx takes it: a phone in E.164, or the customer's
+ * WhatsApp user id untouched (customers who hide their number).
+ */
+function toE164(address: string): string {
+  if (isWhatsAppUserId(address)) return address.trim()
+  const digits = address.replace(/\D/g, "")
   return digits ? `+${digits}` : ""
+}
+
+/** A phone in E.164 (optional "+", up to 15 digits) and nothing else. */
+function isE164(raw: string): boolean {
+  return /^\+?[1-9]\d{6,14}$/.test(raw.trim())
 }
 
 // ---------------------------------------------------------------------------
@@ -310,6 +322,30 @@ function phoneOf(value: unknown): string {
   return ""
 }
 
+/**
+ * Who wrote. Seen in real webhooks (December 2026): payload.from.phone_number
+ * and body.from carry the phone in E.164; for a customer who hides their
+ * number body.from is "" and both payload.from.phone_number and
+ * body.from_user_id carry WhatsApp's user id ("CO.2433…"). The phone comes
+ * back as digits (as Meta's webhook gives it), the user id as is: stripping
+ * it to digits is what made it unanswerable.
+ */
+function senderAddress(payload: Json, body: Json): string {
+  const candidates = [
+    phoneOf(payload.from),
+    String(body.from ?? ""),
+    String(body.from_user_id ?? ""),
+  ].map((c) => c.trim())
+  for (const candidate of candidates) {
+    const compact = candidate.replace(/[\s().-]/g, "")
+    if (isE164(compact)) return compact.replace(/\D/g, "")
+  }
+  const userId = candidates.find(isWhatsAppUserId)
+  // Anything else still gets saved (a lost message is worse); a send to it
+  // fails loudly (Telnyx 40310 alert).
+  return userId ?? candidates.find(Boolean) ?? ""
+}
+
 function unixSeconds(body: Json, data: Json): string {
   const fromBody = Number(body?.timestamp)
   if (Number.isFinite(fromBody) && fromBody > 0) return String(Math.floor(fromBody))
@@ -352,7 +388,8 @@ export function parseTelnyxWebhook(webhook: Json): TelnyxEvent {
 
   // --- Sent from the Business app by a person ---
   if (eventType === "message.echo") {
-    const to = phoneOf(payload.to)
+    // payload.to: the phone, or the user id of a customer who hides it.
+    const to = (phoneOf(payload.to) || String(body.to_user_id ?? "")).trim()
     const messageId = String(payload.id ?? body.foreign_id ?? body.id ?? "")
     if (!to || !messageId) return { kind: "ignored", reason: "echo without ids" }
     const text =
@@ -378,7 +415,7 @@ export function parseTelnyxWebhook(webhook: Json): TelnyxEvent {
       return { kind: "ignored", reason: `customer ${bodyType}` }
     }
 
-    const phone = phoneOf(payload.from) || String(body.from ?? "")
+    const phone = senderAddress(payload, body)
     const messageId = String(payload.id ?? body.foreign_id ?? body.id ?? "")
     if (!phone || !messageId) {
       return { kind: "ignored", reason: "inbound without ids" }
@@ -413,7 +450,7 @@ export function parseTelnyxWebhook(webhook: Json): TelnyxEvent {
     return {
       kind: "inbound",
       message: {
-        phone: phone.replace(/\D/g, ""),
+        phone,
         message: text ?? "",
         caption: typeof m?.caption === "string" ? m.caption : undefined,
         messageId,
