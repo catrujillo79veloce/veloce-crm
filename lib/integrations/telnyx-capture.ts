@@ -14,6 +14,9 @@
 // values of identity fields only. Never the customer's text or files:
 // whatever sits under the message content (text, media, caption, buttons,
 // shared contacts, location…) contributes key names, never values.
+// The account-level copy (event whatsapp.messages) has no row of its own; a
+// few of those go to crm_app_settings under WABA_CAPTURE_KEY (delete that
+// entry too when this is removed).
 //
 // Remove this file and its call in app/api/webhooks/telnyx/route.ts once the
 // parser is fixed.
@@ -25,7 +28,12 @@ type AdminClient = ReturnType<typeof createAdminClient>
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = Record<string, any>
 
-export type CaptureReason = "invalid_from" | "invalid_echo_to" | "sample"
+export type CaptureReason =
+  | "invalid_from"
+  | "invalid_echo_to"
+  | "sample"
+  /** The account-level copy of a message (event whatsapp.messages). */
+  | "waba_messages"
 
 export interface TelnyxCapture {
   reason: CaptureReason
@@ -41,7 +49,11 @@ export const CAPTURE_LIMITS: Record<CaptureReason, number> = {
   invalid_from: 20,
   invalid_echo_to: 10,
   sample: 5,
+  waba_messages: 6,
 }
+
+/** crm_app_settings key holding the whatsapp.messages captures. */
+export const WABA_CAPTURE_KEY = "debug_telnyx_whatsapp_messages"
 
 /** A phone in E.164 (optional "+", up to 15 digits) and nothing else. */
 export function isE164(raw: string): boolean {
@@ -73,7 +85,8 @@ const CONTENT_KEYS = new Set([
 const IDENTITY_KEY =
   /^(from|to|phone_number|wa_id|from_user_id|user_id|recipient_user_id|parent_user_id|username|name|formatted_name|first_name|last_name|display_name|profile_name|pushname|push_name|sender_name)$/i
 
-const MAX_DEPTH = 6
+// Meta's original format nests deeply (entry[0].changes[0].value.contacts…).
+const MAX_DEPTH = 14
 const MAX_VALUE = 80
 
 function walk(
@@ -81,7 +94,7 @@ function walk(
   path: string,
   depth: number,
   inContent: boolean,
-  isContent: (key: string) => boolean,
+  isContent: (key: string, parentPath: string) => boolean,
   out: TelnyxCapture
 ): void {
   if (depth > MAX_DEPTH || node === null || typeof node !== "object") return
@@ -94,7 +107,7 @@ function walk(
   for (const [key, value] of Object.entries(node as Json)) {
     const childPath = path ? `${path}.${key}` : key
     if (!out.keys.includes(childPath)) out.keys.push(childPath)
-    const childInContent = inContent || isContent(key)
+    const childInContent = inContent || isContent(key, path)
     if (!childInContent && IDENTITY_KEY.test(key)) {
       if (typeof value === "string" || typeof value === "number") {
         out.identity[childPath] = String(value).slice(0, MAX_VALUE)
@@ -123,10 +136,16 @@ export function buildTelnyxCapture(webhook: Json): TelnyxCapture | null {
   const payload: Json = data.payload ?? {}
   const body: Json = payload.body ?? {}
   const event = String(data.event_type ?? "")
-  if (String(payload.type ?? "").toUpperCase() !== "WHATSAPP") return null
+  const isWhatsApp = String(payload.type ?? "").toUpperCase() === "WHATSAPP"
 
   let reason: CaptureReason
-  if (event === "message.received") {
+  if (event === "whatsapp.messages") {
+    // Undocumented shape; may be Meta's original webhook, which carries the
+    // sender's profile name.
+    reason = "waba_messages"
+  } else if (!isWhatsApp) {
+    return null
+  } else if (event === "message.received") {
     // Same lookup the parser does today.
     const from = phoneOf(payload.from) || String(body.from ?? "")
     reason = isE164(from) ? "sample" : "invalid_from"
@@ -137,19 +156,65 @@ export function buildTelnyxCapture(webhook: Json): TelnyxCapture | null {
     return null
   }
 
-  // "contacts" is content only when the customer shared contact cards; in
-  // any other message it may be WhatsApp's description of the sender.
+  // "contacts" is content when the customer shared contact cards (Telnyx's
+  // body.type, or inside a message object in Meta's format); next to the
+  // messages it is WhatsApp's description of the sender.
   const sharedContacts = String(body.type ?? "") === "contacts"
-  const isContent = (key: string) =>
-    key === "contacts" ? sharedContacts : CONTENT_KEYS.has(key)
+  const isContent = (key: string, parentPath: string) =>
+    key === "contacts"
+      ? sharedContacts || /messages\[0\]$/.test(parentPath)
+      : CONTENT_KEYS.has(key)
 
   const out: TelnyxCapture = { reason, event, keys: [], identity: {} }
   walk(webhook, "", 0, false, isContent, out)
+
+  // Of the account-level events, only message ones (not delivery statuses).
+  if (
+    reason === "waba_messages" &&
+    !out.keys.some((k) => /(^|\.)(messages|contacts)$/.test(k))
+  ) {
+    return null
+  }
   return out
 }
 
 /** Reasons already at their limit in this instance: skip the count query. */
 const full = new Set<CaptureReason>()
+
+/**
+ * whatsapp.messages has no CRM row of its own: keep its captures in one
+ * crm_app_settings entry. Best effort.
+ */
+export async function storeWabaCapture(
+  supabase: AdminClient,
+  capture: TelnyxCapture
+): Promise<void> {
+  if (full.has(capture.reason)) return
+  try {
+    const { data } = await supabase
+      .from("crm_app_settings")
+      .select("value")
+      .eq("key", WABA_CAPTURE_KEY)
+      .maybeSingle()
+    const list = Array.isArray(data?.value) ? (data.value as unknown[]) : []
+    if (list.length >= CAPTURE_LIMITS.waba_messages) {
+      full.add(capture.reason)
+      return
+    }
+    const { error } = await supabase.from("crm_app_settings").upsert(
+      {
+        key: WABA_CAPTURE_KEY,
+        value: [...list, { ...capture, at: new Date().toISOString() }],
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "key" }
+    )
+    if (error) throw error
+    console.log("[Telnyx] Captured payload shape:", capture.reason)
+  } catch (e) {
+    console.error("[Telnyx] Capture failed:", e)
+  }
+}
 
 /**
  * Attach the capture to the CRM row the pipeline saved for this message.

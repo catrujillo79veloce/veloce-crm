@@ -114,6 +114,57 @@ test("echoes are captured only when the recipient is not a valid phone", () => {
   assert.ok(!JSON.stringify(odd).includes("cedula"))
 })
 
+// Meta's original webhook, as the account-level event may carry it.
+function wabaEvent(value: Record<string, unknown>) {
+  return {
+    data: {
+      event_type: "whatsapp.messages",
+      payload: {
+        object: "whatsapp_business_account",
+        entry: [{ id: "WABA", changes: [{ field: "messages", value }] }],
+      },
+    },
+  }
+}
+
+test("account-level message events keep the sender's profile name, never the text", () => {
+  const capture = buildTelnyxCapture(
+    wabaEvent({
+      messaging_product: "whatsapp",
+      metadata: { display_phone_number: "573052451204", phone_number_id: "1" },
+      contacts: [{ profile: { name: "Ana Pérez" }, wa_id: "573001112233", user_id: "CO.3312345678904523" }],
+      messages: [
+        {
+          from: "573001112233",
+          id: "wamid.X",
+          type: "contacts",
+          text: { body: SECRET_TEXT },
+          contacts: [{ name: { formatted_name: "Tercero" } }],
+        },
+      ],
+    })
+  )
+  assert.ok(capture)
+  assert.equal(capture.reason, "waba_messages")
+  const base = "data.payload.entry[0].changes[0].value"
+  assert.equal(capture.identity[`${base}.contacts[0].profile.name`], "Ana Pérez")
+  assert.equal(capture.identity[`${base}.contacts[0].wa_id`], "573001112233")
+  assert.equal(capture.identity[`${base}.contacts[0].user_id`], "CO.3312345678904523")
+  assert.equal(capture.identity[`${base}.messages[0].from`], "573001112233")
+  const json = JSON.stringify(capture)
+  assert.ok(!json.includes("cedula"))
+  assert.ok(!json.includes("Tercero"))
+})
+
+test("account-level delivery statuses are not captured", () => {
+  assert.equal(
+    buildTelnyxCapture(
+      wabaEvent({ statuses: [{ id: "wamid.X", status: "delivered", recipient_id: "573001112233" }] })
+    ),
+    null
+  )
+})
+
 test("status events and other channels are not captured", () => {
   assert.equal(
     buildTelnyxCapture({ data: { event_type: "message.finalized", payload: { type: "WHATSAPP" } } }),

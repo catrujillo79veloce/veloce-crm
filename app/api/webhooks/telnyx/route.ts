@@ -10,6 +10,7 @@ import { processBusinessAppEcho } from "@/lib/whatsapp/process-echo"
 import {
   buildTelnyxCapture,
   storeTelnyxCapture,
+  storeWabaCapture,
 } from "@/lib/integrations/telnyx-capture"
 
 // ---------------------------------------------------------------------------
@@ -92,6 +93,17 @@ async function handle(body: any): Promise<void> {
 
     default:
       console.log("[Telnyx] Ignored event:", event.reason)
+      await captureAccountEvent(body) // TEMPORARY
+  }
+}
+
+// TEMPORARY: the account-level copy (whatsapp.messages) may carry the
+// customer's profile name, which message.received never does.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function captureAccountEvent(body: any): Promise<void> {
+  const capture = buildTelnyxCapture(body)
+  if (capture?.reason === "waba_messages") {
+    await storeWabaCapture(createAdminClient(), capture)
   }
 }
 
