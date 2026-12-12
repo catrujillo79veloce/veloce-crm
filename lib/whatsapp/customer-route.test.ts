@@ -73,8 +73,8 @@ test("a customer who only wrote to the 305 is answered by the 305 (the 9:13 case
   // Two duplicate contacts, created a second apart, both by the 305.
   const supabase = db({
     crm_contacts: [
-      { id: "a", whatsapp_phone: "+573000003003" },
-      { id: "b", whatsapp_phone: "+573000003003" },
+      { id: "a", whatsapp_phone: "+573001110003" },
+      { id: "b", whatsapp_phone: "+573001110003" },
     ],
     crm_interactions: [
       inbound("a", 13.96, "telnyx"),
@@ -85,7 +85,7 @@ test("a customer who only wrote to the 305 is answered by the 305 (the 9:13 case
   })
   const route = await resolveWhatsAppRoute(
     supabase,
-    { id: "a", whatsapp_phone: "+573000003003" },
+    { id: "a", whatsapp_phone: "+573001110003" },
     NOW
   )
   assert.deepEqual(route, { provider: "telnyx", windowOpen: true })
