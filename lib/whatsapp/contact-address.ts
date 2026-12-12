@@ -70,16 +70,16 @@ interface AddressRow {
 }
 
 /**
- * Id of the contact with this WhatsApp address, or null. With duplicates,
- * the most recently active one (the one the conversation continues on).
- * Contacts found under the old digits-only form are upgraded in place.
+ * Ids of the contacts with this WhatsApp address, most recently active first
+ * (a customer can exist twice when two of their first messages arrive at
+ * once). Contacts found under the old digits-only form are upgraded in place.
  */
-export async function findWhatsAppContact(
+export async function findWhatsAppContacts(
   supabase: AdminClient,
   address: string
-): Promise<string | null> {
+): Promise<string[]> {
   const variants = whatsappAddressVariants(address)
-  if (variants.length === 0) return null
+  if (variants.length === 0) return []
   const [normalized] = variants
 
   const { data, error } = await supabase
@@ -90,14 +90,21 @@ export async function findWhatsAppContact(
     .limit(5)
   if (error) console.error("[WhatsApp] Contact lookup failed:", error)
   const rows = (data ?? []) as AddressRow[]
-  if (rows.length === 0) return null
 
-  const exact = rows.find((r) => r.whatsapp_phone === normalized)
-  const legacyRows = rows.filter((r) => r.whatsapp_phone !== normalized)
-  for (const row of legacyRows) {
-    await upgradeLegacyContact(supabase, row, normalized)
+  for (const row of rows) {
+    if (row.whatsapp_phone !== normalized) {
+      await upgradeLegacyContact(supabase, row, normalized)
+    }
   }
-  return (exact ?? rows[0]).id
+  return rows.map((r) => r.id)
+}
+
+/** The contact the conversation continues on (see above), or null. */
+export async function findWhatsAppContact(
+  supabase: AdminClient,
+  address: string
+): Promise<string | null> {
+  return (await findWhatsAppContacts(supabase, address))[0] ?? null
 }
 
 async function upgradeLegacyContact(
