@@ -41,7 +41,7 @@ import {
   toConversationHistory,
 } from "@/lib/ai/build-ai-input"
 import { classifyIntent } from "@/lib/ai/classify-intent"
-import { isLatestInbound, transcribeOutboundAudios } from "@/lib/ai/reply-guards"
+import { replyStillWanted, transcribeOutboundAudios } from "@/lib/ai/reply-guards"
 import { applyIntentTag } from "@/lib/ai/apply-intent-tag"
 import { isOwnPhone } from "@/lib/ai/operators"
 
@@ -372,10 +372,20 @@ export async function processWhatsAppMessages(
         continue
       }
 
-      // The customer wrote again while this reply was being prepared: the run
-      // for the newer message answers (it sees this one in its history).
-      if (!(await isLatestInbound(supabase, contactId, "whatsapp_message", msg.messageId))) {
-        console.log(`[whatsapp] Reply skipped for ${contactId} — newer message pending`)
+      // Before anything goes out (alerts, booking, the reply itself): if the
+      // customer wrote again, the run for the newer message answers; if a
+      // person answered from the shop phone or the inbox meanwhile, or the bot
+      // was switched off, nothing is sent on top of them.
+      const lastLook = await replyStillWanted(
+        supabase,
+        contactId,
+        "whatsapp_message",
+        msg.messageId
+      )
+      if (!lastLook.ok) {
+        console.log(
+          `[WhatsApp] Reply dropped for ${contactId} — reason=${lastLook.reason}`
+        )
         continue
       }
 

@@ -72,6 +72,38 @@ test("a person on the team wrote last: leave it to them", () => {
   })
 })
 
+test("the app's automatic message is not a person writing last", () => {
+  // The greeting / away message sent by the WhatsApp Business app itself.
+  const automatic = (h: number) => ({
+    direction: "outbound",
+    body: "Gracias por tu mensaje. En este momento no podemos responder.",
+    occurred_at: hoursAgo(h),
+    channel_metadata: { automated: true, via: "whatsapp_business_app" },
+  })
+  // On top of the bot's answer: the follow-up still goes.
+  assert.deepEqual(decideFollowup([automatic(16.9), bot(17), customer(17.1)], NOW), {
+    send: true,
+  })
+  // Right after the customer's message: the customer wrote last.
+  assert.deepEqual(decideFollowup([automatic(12), customer(12.001)], NOW), {
+    send: false,
+    reason: "customer_wrote_last",
+  })
+})
+
+test("a person typing on the shop phone still counts as a person", () => {
+  const typed = {
+    direction: "outbound",
+    body: "Hola! sí hay en talla M",
+    occurred_at: hoursAgo(12),
+    channel_metadata: { human_reply: true, via: "whatsapp_business_app" },
+  }
+  assert.deepEqual(decideFollowup([typed, bot(12.1), customer(12.2)], NOW), {
+    send: false,
+    reason: "human_wrote_last",
+  })
+})
+
 test("an empty thread is skipped", () => {
   assert.deepEqual(decideFollowup([], NOW), { send: false, reason: "empty_thread" })
 })

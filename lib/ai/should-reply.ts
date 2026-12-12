@@ -98,8 +98,12 @@ export async function shouldAIReply(
 
 /**
  * Mark AI as paused for this contact. Called from the 3 outbound send
- * routes after a successful human-initiated send, and by the UI toggle.
- * Rewriting ai_paused_at restarts the takeover clock.
+ * routes after a successful human-initiated send, for messages typed on the
+ * shop phone, and by the UI toggle. Rewriting ai_paused_at restarts the
+ * takeover clock.
+ *
+ * A timed pause never replaces a manual switch-off: writing to a customer the
+ * bot was switched off for must not turn the bot back on 30 minutes later.
  */
 export async function pauseAIForContact(
   supabase: ReturnType<typeof createAdminClient>,
@@ -109,7 +113,7 @@ export async function pauseAIForContact(
   // Retried once: if this write is lost the bot keeps answering on top of the
   // person who just took over the conversation.
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const { error } = await supabase
+    let update = supabase
       .from("crm_contacts")
       .update({
         ai_enabled: false,
@@ -117,6 +121,12 @@ export async function pauseAIForContact(
         ai_paused_at: opts.manual ? null : new Date().toISOString(),
       })
       .eq("id", contactId)
+    if (!opts.manual) {
+      // Skip a contact switched off by hand (ai_enabled false, no timestamp).
+      // In the same statement, so a switch-off at that very moment still wins.
+      update = update.or("ai_enabled.eq.true,ai_paused_at.not.is.null")
+    }
+    const { error } = await update
     if (!error) return
     console.error(`[ShouldAIReply] Pause failed (attempt ${attempt}):`, error)
   }
