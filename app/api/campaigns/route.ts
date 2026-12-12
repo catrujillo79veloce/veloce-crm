@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createServerSupabaseClient } from "@/lib/supabase/server"
 import { createAdminClient } from "@/lib/supabase/admin"
-import { resolveAudience, type AudienceFilter } from "@/lib/marketing/audience"
+import { countPhones, resolveAudience, type AudienceFilter } from "@/lib/marketing/audience"
 
 // ---------------------------------------------------------------------------
 // GET  /api/campaigns         → list campaigns
@@ -69,7 +69,8 @@ export async function POST(request: NextRequest) {
       template_name: mode === "template" ? template_name.trim() : null,
       template_lang,
       audience,
-      total_recipients: contacts.length,
+      // People, not contacts: a customer saved twice gets it once.
+      total_recipients: countPhones(contacts),
       created_by: user.id,
     })
     .select("id, name, mode, status, total_recipients")

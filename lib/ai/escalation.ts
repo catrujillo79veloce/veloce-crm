@@ -246,9 +246,12 @@ export async function handleAdminReply(params: {
   hasMedia: boolean
   /** Phone the operator replied from: confirmations go back there. */
   operatorPhone: string
+  /** Tests pass a stand-in; normally the real WhatsApp sender. */
+  sendWhatsApp?: typeof sendWhatsAppMessage
 }): Promise<boolean> {
   const { supabase, messageId, quotedMessageId, text, hasMedia } = params
   const ADMIN_PHONE = params.operatorPhone
+  const sendWhatsApp = params.sendWhatsApp ?? sendWhatsAppMessage
 
   const { data: alert, error: alertError } = await supabase
     .from("crm_admin_alerts")
@@ -267,7 +270,7 @@ export async function handleAdminReply(params: {
   const body = text.trim()
 
   if (!body) {
-    await sendWhatsAppMessage(
+    await sendWhatsApp(
       ADMIN_PHONE,
       hasMedia
         ? "⚠️ Por ahora solo puedo reenviar texto. Escribe la respuesta respondiendo a la alerta, o envía la foto o el audio desde el CRM."
@@ -293,7 +296,7 @@ export async function handleAdminReply(params: {
     "el cliente"
 
   if (!contact || !recipient) {
-    await sendWhatsAppMessage(
+    await sendWhatsApp(
       ADMIN_PHONE,
       "⚠️ No encontré a ese cliente o no tiene ese canal registrado. Respóndele desde el CRM."
     )
@@ -312,14 +315,14 @@ export async function handleAdminReply(params: {
       })
     } catch (e) {
       console.error("[AdminReply] Route lookup failed:", e)
-      await sendWhatsAppMessage(
+      await sendWhatsApp(
         ADMIN_PHONE,
         "⚠️ No pude revisar por cuál número escribe ese cliente, así que NO lo envié. Respóndele desde el CRM o desde el celular de la tienda."
       )
       return true
     }
     if (!route.windowOpen) {
-      await sendWhatsAppMessage(
+      await sendWhatsApp(
         ADMIN_PHONE,
         `⚠️ No lo envié: ${name} lleva más de 24 horas sin escribir por WhatsApp, y WhatsApp no deja mandarle mensajes libres. Escríbele desde el celular de la tienda.`
       )
@@ -351,7 +354,7 @@ export async function handleAdminReply(params: {
   if (claimError) {
     if (claimError.code === "23505") return true // already forwarded
     console.error("[AdminReply] Could not save the reply:", claimError)
-    await sendWhatsAppMessage(
+    await sendWhatsApp(
       ADMIN_PHONE,
       "⚠️ No pude guardar tu respuesta, así que NO la envié. Inténtalo de nuevo o responde desde el CRM."
     )
@@ -360,7 +363,7 @@ export async function handleAdminReply(params: {
 
   const sent =
     route
-      ? await sendWhatsAppMessage(String(recipient), body, { provider: route.provider })
+      ? await sendWhatsApp(String(recipient), body, { provider: route.provider })
       : channel === "instagram"
         ? await sendInstagramMessage(String(recipient), body, { humanAgent: true })
         : await sendFacebookMessage(String(recipient), body, { humanAgent: true })
@@ -369,14 +372,14 @@ export async function handleAdminReply(params: {
     // Nothing reached the customer: remove the claimed row so the thread
     // does not show a message that was never delivered.
     await supabase.from("crm_interactions").delete().eq("id", claimed.id)
-    await sendWhatsAppMessage(
+    await sendWhatsApp(
       ADMIN_PHONE,
       `⚠️ No se pudo enviar a ${name}: ${sent.error ?? "error desconocido"}`
     )
     return true
   }
 
-  await sendWhatsAppMessage(
+  await sendWhatsApp(
     ADMIN_PHONE,
     `✅ Enviado a ${name} por ${CHANNEL_LABEL[channel]}.`
   )

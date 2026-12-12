@@ -73,16 +73,39 @@ export default function MarketingClient() {
   }, [fetchCampaigns])
 
   async function sendCampaign(c: Campaign) {
+    setSendingId(c.id)
+    // Count, right now and with the sending rule, who gets it and who not.
+    let reach: string
+    try {
+      const res = await fetch("/api/campaigns/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ audience: c.audience ?? {}, mode: c.mode }),
+      })
+      const p = await res.json()
+      if (!res.ok) throw new Error(p.error)
+      const left = (p.total ?? 0) - (p.recipients ?? 0)
+      reach =
+        `Le llega a ${p.recipients} de ${p.total} cliente(s) con WhatsApp.` +
+        (left > 0
+          ? c.mode === "freeform"
+            ? ` ${left} quedan por fuera porque llevan más de 24 horas sin escribir.`
+            : ` ${left} quedan por fuera porque le escriben al 305 (las plantillas solo salen por el número viejo).`
+          : "")
+    } catch {
+      reach = `Hasta ${c.total_recipients} cliente(s) con WhatsApp.`
+    }
     if (
       !confirm(
-        `¿Enviar "${c.name}" a ${c.total_recipients} contacto(s)?` +
+        `¿Enviar "${c.name}"?\n\n${reach}` +
           (c.mode === "freeform"
             ? "\n\nModo mensaje libre: solo se envía a quienes te escribieron por WhatsApp en las últimas 24h. A cada uno le llega desde el número al que escribió (305 o número viejo)."
             : "\n\nModo plantilla: las plantillas solo salen por el número viejo. Los clientes que le escriben al 305 quedan por fuera.")
       )
-    )
+    ) {
+      setSendingId(null)
       return
-    setSendingId(c.id)
+    }
     try {
       const res = await fetch(`/api/campaigns/${c.id}/send`, { method: "POST" })
       const body = await res.json()
@@ -95,6 +118,9 @@ export default function MarketingClient() {
         `Enviados: ${body.sent} · Fallidos: ${body.failed} · Omitidos: ${body.skipped}` +
           (body.skippedShopNumber > 0
             ? ` (${body.skippedShopNumber} escriben al 305: las plantillas solo salen por el número viejo)`
+            : "") +
+          (body.duplicates > 0
+            ? ` · ${body.duplicates} contacto(s) repetido(s): les llegó una sola vez`
             : "")
       )
       fetchCampaigns()
@@ -268,6 +294,7 @@ function NewCampaignForm({
   const [selectedTags, setSelectedTags] = useState<string[]>([])
   const [preview, setPreview] = useState<{
     total: number
+    recipients: number
     within24h: number
     shopNumber?: number
   } | null>(null)
@@ -276,23 +303,32 @@ function NewCampaignForm({
   const audience = { tags: selectedTags.length > 0 ? selectedTags : undefined }
 
   useEffect(() => {
+    // A slower answer for an older selection must not overwrite a newer one.
+    const controller = new AbortController()
     const t = setTimeout(() => {
       fetch("/api/campaigns/preview", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ audience, mode }),
+        signal: controller.signal,
       })
-        .then((r) => r.json())
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error("preview"))))
         .then((d) =>
           setPreview({
             total: d.total ?? 0,
+            recipients: d.recipients ?? 0,
             within24h: d.within24h ?? 0,
             shopNumber: typeof d.shopNumber === "number" ? d.shopNumber : undefined,
           })
         )
-        .catch(() => setPreview(null))
+        .catch(() => {
+          if (!controller.signal.aborted) setPreview(null)
+        })
     }, 300)
-    return () => clearTimeout(t)
+    return () => {
+      clearTimeout(t)
+      controller.abort()
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedTags.join(","), mode])
 
@@ -424,7 +460,7 @@ function NewCampaignForm({
         {preview && (
           <p className="text-sm text-gray-600 mt-3">
             <Users className="h-4 w-4 inline mr-1" />
-            {preview.total} contactos con WhatsApp
+            {preview.total} clientes con WhatsApp
             {mode === "freeform" && (
               <span className="text-gray-400">
                 {" "}

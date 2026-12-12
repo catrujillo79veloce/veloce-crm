@@ -47,7 +47,7 @@ interface InboundRow {
   channel_metadata?: unknown
 }
 
-/** Rows per page and ids per `in (...)` filter: keeps URLs and pages small. */
+/** Rows per read (PostgREST's cap) and ids per `in (...)` filter. */
 const PAGE_SIZE = 1000
 const IDS_PER_QUERY = 50
 const LOOKUP_CONCURRENCY = 8
@@ -73,13 +73,15 @@ export function phoneKey(phone: string | null | undefined): string {
 
 /**
  * The ways one phone can be stored in crm_contacts.whatsapp_phone. Contacts
- * from the webhooks are "+57…"; a few older or manual ones are bare digits.
+ * from the webhooks are "+57…"; a few older or manual ones are bare digits,
+ * with or without the 57.
  */
 export function phoneVariants(phone: string | null | undefined): string[] {
   const digits = String(phone ?? "").replace(/\D/g, "")
   if (!digits) return []
   const key = phoneKey(digits)
-  return Array.from(new Set([key, `+${key}`, digits, `+${digits}`]))
+  const local = key.length === 12 && key.startsWith("573") ? key.slice(2) : null
+  return Array.from(new Set([key, `+${key}`, digits, ...(local ? [local] : [])]))
 }
 
 /** The route given the customer's newest inbound WhatsApp message (if any). */
@@ -95,16 +97,6 @@ export function routeFromNewest(
   }
 }
 
-function newestOf<T extends { occurred_at: string }>(rows: T[]): T | undefined {
-  let newest: T | undefined
-  for (const row of rows) {
-    if (!newest || new Date(row.occurred_at) > new Date(newest.occurred_at)) {
-      newest = row
-    }
-  }
-  return newest
-}
-
 function chunk<T>(items: T[], size: number): T[][] {
   const out: T[][] = []
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size))
@@ -118,8 +110,9 @@ function chunk<T>(items: T[], size: number): T[][] {
 /**
  * Group contacts by phone, adding every other contact with the same phone.
  * Returns contact id → group key (the phone, or the id when there is none).
+ * Throws when the database cannot be read.
  */
-async function samePhoneGroups(
+export async function samePhoneGroups(
   supabase: AdminClient,
   contacts: RouteContact[]
 ): Promise<Map<string, string>> {
@@ -174,6 +167,27 @@ async function newestInbound(
 }
 
 /**
+ * This contact and every other contact with the same phone (this one first).
+ * A customer can exist twice when two of their first messages arrive at the
+ * same moment; whatever is decided for one copy holds for all of them.
+ */
+export async function samePhoneContactIds(
+  supabase: AdminClient,
+  contact: RouteContact
+): Promise<string[]> {
+  return Array.from((await samePhoneGroups(supabase, [contact])).keys())
+}
+
+/** Route for a customer already known as these contact ids (same phone). */
+export async function routeForContactIds(
+  supabase: AdminClient,
+  contactIds: string[],
+  now: Date = new Date()
+): Promise<WhatsAppRoute> {
+  return routeFromNewest(await newestInbound(supabase, contactIds), now)
+}
+
+/**
  * Route for one customer. Throws when the database cannot be read: a guess
  * would either send from the wrong number or refuse a customer for nothing.
  */
@@ -182,9 +196,7 @@ export async function resolveWhatsAppRoute(
   contact: RouteContact,
   now: Date = new Date()
 ): Promise<WhatsAppRoute> {
-  const groupOf = await samePhoneGroups(supabase, [contact])
-  const ids = Array.from(groupOf.keys())
-  return routeFromNewest(await newestInbound(supabase, ids), now)
+  return routeForContactIds(supabase, await samePhoneContactIds(supabase, contact), now)
 }
 
 /**
@@ -218,39 +230,55 @@ export async function resolveWhatsAppRoutes(
 
 /**
  * Only the customers whose window is open now (contact id → route), for
- * free-form broadcasts. Cheaper than resolveWhatsAppRoutes: one pass over
- * the last 24 hours of inbound WhatsApp messages.
+ * free-form broadcasts. Cheaper than resolveWhatsAppRoutes: one read of the
+ * last 24 hours of inbound WhatsApp messages per IDS_PER_QUERY contacts.
  */
 export async function openWindowRoutes(
   supabase: AdminClient,
   contacts: RouteContact[],
-  now: Date = new Date()
+  now: Date = new Date(),
+  options: { pageSize?: number } = {}
 ): Promise<Map<string, WhatsAppRoute>> {
+  const pageSize = options.pageSize ?? PAGE_SIZE
   const groupOf = await samePhoneGroups(supabase, contacts)
+  const idsOf = idsByGroup(groupOf)
   const since = new Date(now.getTime() - WINDOW_HOURS * 3_600_000).toISOString()
 
-  const rowsByGroup = new Map<string, InboundRow[]>()
+  // Newest inbound message of the last 24 hours, per phone.
+  const newestOfGroup = new Map<string, InboundRow>()
+  const keep = (key: string, row: InboundRow) => {
+    const current = newestOfGroup.get(key)
+    if (!current || new Date(row.occurred_at) > new Date(current.occurred_at)) {
+      newestOfGroup.set(key, row)
+    }
+  }
+
   for (const ids of chunk(Array.from(groupOf.keys()), IDS_PER_QUERY)) {
-    for (let from = 0; ; from += PAGE_SIZE) {
-      const { data, error } = await supabase
-        .from("crm_interactions")
-        .select("contact_id, occurred_at, channel_metadata")
-        .in("contact_id", ids)
-        .eq("type", "whatsapp_message")
-        .eq("direction", "inbound")
-        .gte("occurred_at", since)
-        .order("occurred_at", { ascending: false })
-        .range(from, from + PAGE_SIZE - 1)
-      if (error) throw new Error(`Inbound lookup failed: ${error.message}`)
-      const rows = (data ?? []) as InboundRow[]
-      for (const row of rows) {
-        const key = groupOf.get(row.contact_id)
-        if (!key) continue
-        const list = rowsByGroup.get(key) ?? []
-        list.push(row)
-        rowsByGroup.set(key, list)
+    const { data, error } = await supabase
+      .from("crm_interactions")
+      .select("contact_id, occurred_at, channel_metadata")
+      .in("contact_id", ids)
+      .eq("type", "whatsapp_message")
+      .eq("direction", "inbound")
+      .gte("occurred_at", since)
+      .order("occurred_at", { ascending: false })
+      .limit(pageSize)
+    if (error) throw new Error(`Inbound lookup failed: ${error.message}`)
+    const rows = (data ?? []) as InboundRow[]
+    for (const row of rows) {
+      const key = groupOf.get(row.contact_id)
+      if (key) keep(key, row)
+    }
+
+    // A full page may have cut off the quieter customers of this batch (the
+    // rows are newest first): look those up one by one.
+    if (rows.length >= pageSize) {
+      const missing = Array.from(new Set(ids.map((id) => groupOf.get(id) ?? "")))
+        .filter((key) => key && !newestOfGroup.has(key))
+      for (const key of missing) {
+        const row = await newestInbound(supabase, idsOf.get(key) ?? [])
+        if (row) keep(key, row)
       }
-      if (rows.length < PAGE_SIZE) break
     }
   }
 
@@ -258,7 +286,7 @@ export async function openWindowRoutes(
   // its number is the customer's number, and its window is the one open.
   const out = new Map<string, WhatsAppRoute>()
   for (const c of contacts) {
-    const route = routeFromNewest(newestOf(rowsByGroup.get(groupOf.get(c.id) ?? "") ?? []), now)
+    const route = routeFromNewest(newestOfGroup.get(groupOf.get(c.id) ?? ""), now)
     if (route.windowOpen) out.set(c.id, route)
   }
   return out

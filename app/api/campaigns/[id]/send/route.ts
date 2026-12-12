@@ -3,7 +3,7 @@ import { createServerSupabaseClient } from "@/lib/supabase/server"
 import { createAdminClient } from "@/lib/supabase/admin"
 import {
   resolveAudience,
-  campaignSendDecision,
+  planCampaign,
   type AudienceFilter,
   type CampaignMode,
 } from "@/lib/marketing/audience"
@@ -20,7 +20,8 @@ import {
 // ---------------------------------------------------------------------------
 // POST /api/campaigns/[id]/send
 // Resolves the audience, sends, records per-recipient status and totals.
-// Each customer gets it from the number they talk to (305 or old number):
+// Once per phone (a customer saved twice gets it once), from the number that
+// phone talks to (305 or old number):
 //   - freeform: only customers whose window is open on that number;
 //   - template: templates exist only on the old number, so customers of the
 //     305 are left out (counted in skippedShopNumber, shown on screen).
@@ -82,25 +83,18 @@ export async function POST(
     )
   }
 
+  const plan = planCampaign(mode, contacts, routes)
   let sent = 0
   let failed = 0
-  let skipped = 0
-  let skippedShopNumber = 0
+  const skipped = plan.windowClosed + plan.shopNumber
 
-  for (const c of contacts) {
-    const decision = campaignSendDecision(mode, routes.get(c.id))
-    if (!decision.send) {
-      skipped++
-      if (decision.reason === "shop_number") skippedShopNumber++
-      continue
-    }
-
+  for (const { contact: c, provider } of plan.send) {
     const personalized =
       mode === "freeform"
         ? (campaign.body as string).replace(/\{nombre\}/gi, c.first_name || "")
         : ""
 
-    // Templates only exist on the old number: decision.provider is "meta".
+    // Templates only exist on the old number: provider is "meta".
     const result =
       mode === "template"
         ? await sendWhatsAppTemplate(
@@ -109,9 +103,7 @@ export async function POST(
             (campaign.template_lang as string) || "es",
             [c.first_name || ""]
           )
-        : await sendWhatsAppMessage(c.whatsapp_phone, personalized, {
-            provider: decision.provider,
-          })
+        : await sendWhatsAppMessage(c.whatsapp_phone, personalized, { provider })
 
     await admin.from("crm_campaign_recipients").upsert(
       {
@@ -138,7 +130,7 @@ export async function POST(
         channel_metadata: {
           campaign_id: id,
           marketing: true,
-          provider: decision.provider,
+          provider,
         },
         occurred_at: new Date().toISOString(),
       })
@@ -158,5 +150,12 @@ export async function POST(
     })
     .eq("id", id)
 
-  return NextResponse.json({ status: "ok", sent, failed, skipped, skippedShopNumber })
+  return NextResponse.json({
+    status: "ok",
+    sent,
+    failed,
+    skipped,
+    skippedShopNumber: plan.shopNumber,
+    duplicates: plan.duplicates,
+  })
 }

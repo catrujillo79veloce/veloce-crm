@@ -17,6 +17,10 @@
 //   - a person on the team wrote last, or took the conversation over
 //   - the bot is paused (globally or for that contact)
 //   - that customer already got a follow-up in the last FOLLOWUP_COOLDOWN_DAYS
+//
+// A WhatsApp customer can exist as two contacts (two first messages arriving
+// at the same moment). Every check above looks at all copies of the phone
+// together, and the customer gets at most one follow-up.
 //   - the bot itself judges there is nothing to add (they said goodbye,
 //     already bought, are waiting on an asesor...)
 //
@@ -35,7 +39,11 @@ import { sendFacebookMessage } from "@/lib/integrations/facebook"
 import { sendInstagramMessage } from "@/lib/integrations/instagram"
 import { sendWhatsAppMessage } from "@/lib/integrations/whatsapp"
 import type { createAdminClient } from "@/lib/supabase/admin"
-import { resolveWhatsAppRoute } from "@/lib/whatsapp/customer-route"
+import {
+  routeForContactIds,
+  samePhoneGroups,
+  type RouteContact,
+} from "@/lib/whatsapp/customer-route"
 
 type AdminClient = ReturnType<typeof createAdminClient>
 
@@ -112,9 +120,55 @@ export interface FollowupRunResult {
   skipped: Record<string, number>
 }
 
+/** What a run talks to besides the database; tests pass stand-ins. */
+export interface FollowupDeps {
+  write: typeof generateFollowupMessage
+  sendWhatsApp: typeof sendWhatsAppMessage
+  sendInstagram: typeof sendInstagramMessage
+  sendFacebook: typeof sendFacebookMessage
+  isOperator: (phone: string) => Promise<boolean>
+}
+
+const LIVE: FollowupDeps = {
+  write: generateFollowupMessage,
+  sendWhatsApp: sendWhatsAppMessage,
+  sendInstagram: sendInstagramMessage,
+  sendFacebook: sendFacebookMessage,
+  isOperator: isAdminPhone,
+}
+
+/** One customer on one channel: all their contacts (copies of one phone). */
+interface Candidate {
+  contactIds: string[]
+  type: InteractionType
+}
+
+const IDS_PER_QUERY = 100
+
+/**
+ * WhatsApp contact id → phone group key, for these contacts and every other
+ * contact with the same phone. Throws when the database cannot be read.
+ */
+async function whatsAppPhoneGroups(
+  supabase: AdminClient,
+  contactIds: string[]
+): Promise<Map<string, string>> {
+  const contacts: RouteContact[] = []
+  for (let i = 0; i < contactIds.length; i += IDS_PER_QUERY) {
+    const { data, error } = await supabase
+      .from("crm_contacts")
+      .select("id, whatsapp_phone")
+      .in("id", contactIds.slice(i, i + IDS_PER_QUERY))
+    if (error) throw new Error(`Contact lookup failed: ${error.message}`)
+    contacts.push(...((data ?? []) as RouteContact[]))
+  }
+  return samePhoneGroups(supabase, contacts)
+}
+
 export async function runAutoFollowups(
   supabase: AdminClient,
-  now: Date = new Date()
+  now: Date = new Date(),
+  deps: FollowupDeps = LIVE
 ): Promise<FollowupRunResult> {
   const result: FollowupRunResult = {
     enabled: true,
@@ -158,15 +212,52 @@ export async function runAutoFollowups(
   }
 
   const seen = new Set<string>()
-  const candidates: { contactId: string; type: InteractionType }[] = []
+  const pairs: { contactId: string; type: InteractionType }[] = []
   for (const row of inbound ?? []) {
     const key = `${row.contact_id}:${row.type}`
     if (seen.has(key)) continue
     seen.add(key)
-    candidates.push({
+    pairs.push({
       contactId: row.contact_id as string,
       type: row.type as InteractionType,
     })
+  }
+
+  // WhatsApp: both copies of a duplicated customer would be candidates, run
+  // in the same batch and each send a follow-up. One candidate per phone.
+  let groupOf = new Map<string, string>()
+  let groupsKnown = true
+  const whatsAppIds = pairs
+    .filter((p) => p.type === "whatsapp_message")
+    .map((p) => p.contactId)
+  if (whatsAppIds.length > 0) {
+    try {
+      groupOf = await whatsAppPhoneGroups(supabase, whatsAppIds)
+    } catch (e) {
+      // Without the groups a duplicated customer could get two messages.
+      console.error("[AutoFollowup] Phone lookup failed, skipping WhatsApp:", e)
+      groupsKnown = false
+    }
+  }
+  const idsOfGroup = new Map<string, string[]>()
+  groupOf.forEach((key, id) => idsOfGroup.set(key, [...(idsOfGroup.get(key) ?? []), id]))
+
+  const candidates: Candidate[] = []
+  const seenPhones = new Set<string>()
+  for (const { contactId, type } of pairs) {
+    if (type !== "whatsapp_message") {
+      candidates.push({ contactIds: [contactId], type })
+      continue
+    }
+    if (!groupsKnown) {
+      skip("phone_lookup_failed")
+      continue
+    }
+    const key = groupOf.get(contactId) ?? `id:${contactId}`
+    if (seenPhones.has(key)) continue // another copy of the same customer
+    seenPhones.add(key)
+    const others = (idsOfGroup.get(key) ?? []).filter((id) => id !== contactId)
+    candidates.push({ contactIds: [contactId, ...others], type })
   }
   result.considered = candidates.length
 
@@ -175,39 +266,50 @@ export async function runAutoFollowups(
     now.getTime() - FOLLOWUP_COOLDOWN_DAYS * 24 * 3_600_000
   ).toISOString()
 
-  async function handle(candidate: { contactId: string; type: InteractionType }) {
-    const { contactId, type } = candidate
+  async function handle(candidate: Candidate) {
+    const { contactIds, type } = candidate
     const channel = CHANNELS[type]
 
-    const { data: thread } = await supabase
+    // The conversation across every copy of the customer: if a person wrote
+    // on either one, that person is handling it.
+    const { data: thread, error: threadError } = await supabase
       .from("crm_interactions")
-      .select(`${HISTORY_COLUMNS}, occurred_at, team_member_id`)
-      .eq("contact_id", contactId)
+      .select(`${HISTORY_COLUMNS}, occurred_at, team_member_id, contact_id`)
+      .in("contact_id", contactIds)
       .eq("type", type)
       .order("occurred_at", { ascending: false })
       .limit(12)
+    if (threadError) return skip("db_error")
 
     const rows = (thread ?? []) as unknown as (ThreadRow & {
       direction: string
       body: string | null
+      contact_id: string
     })[]
     const decision = decideFollowup(rows, now)
     if (!decision.send) return skip(decision.reason)
 
     // One follow-up per customer per cooldown, across the whole thread.
-    const { data: recentFollowups } = await supabase
+    const { data: recentFollowups, error: cooldownError } = await supabase
       .from("crm_interactions")
       .select("id")
-      .eq("contact_id", contactId)
+      .in("contact_id", contactIds)
       .eq("direction", "outbound")
       .gte("occurred_at", cooldownFrom)
       .eq("channel_metadata->>followup", "true")
       .limit(1)
+    if (cooldownError) return skip("db_error")
     if (recentFollowups && recentFollowups.length > 0) return skip("cooldown")
 
-    const gate = await shouldAIReply(supabase, contactId)
-    if (!gate.ok) return skip(gate.reason ?? "ai_paused")
+    // The bot must be allowed on every copy: a pause on one is a person
+    // looking after this customer.
+    for (const id of contactIds) {
+      const gate = await shouldAIReply(supabase, id)
+      if (!gate.ok) return skip(gate.reason ?? "ai_paused")
+    }
 
+    // Write on the conversation the bot last answered in.
+    const contactId = rows[0]?.contact_id ?? contactIds[0]
     const { data: contact } = await supabase
       .from("crm_contacts")
       .select("whatsapp_phone, instagram_id, facebook_id")
@@ -220,7 +322,7 @@ export async function runAutoFollowups(
           ? contact?.instagram_id
           : contact?.facebook_id
     if (!recipient) return skip("no_recipient")
-    if (channel === "whatsapp" && (await isAdminPhone(String(recipient)))) {
+    if (channel === "whatsapp" && (await deps.isOperator(String(recipient)))) {
       return skip("operator")
     }
 
@@ -228,16 +330,10 @@ export async function runAutoFollowups(
     // the old one). The other number has no window with them, so its message
     // would be accepted and then never delivered.
     const route =
-      channel === "whatsapp"
-        ? await resolveWhatsAppRoute(
-            supabase,
-            { id: contactId, whatsapp_phone: String(recipient) },
-            now
-          )
-        : null
+      channel === "whatsapp" ? await routeForContactIds(supabase, contactIds, now) : null
     if (route && !route.windowOpen) return skip("window_closed")
 
-    const draft = await generateFollowupMessage(toConversationHistory(rows))
+    const draft = await deps.write(toConversationHistory(rows))
     if (!draft) return skip("ai_failed")
     if (draft.includes(NO_FOLLOWUP)) return skip("nothing_to_add")
 
@@ -250,10 +346,10 @@ export async function runAutoFollowups(
 
     const sent =
       route
-        ? await sendWhatsAppMessage(String(recipient), text, { provider: route.provider })
+        ? await deps.sendWhatsApp(String(recipient), text, { provider: route.provider })
         : channel === "instagram"
-          ? await sendInstagramMessage(String(recipient), text)
-          : await sendFacebookMessage(String(recipient), text)
+          ? await deps.sendInstagram(String(recipient), text)
+          : await deps.sendFacebook(String(recipient), text)
     if (!sent.ok) {
       console.error(`[AutoFollowup] Send failed for ${contactId}:`, sent.error)
       return skip("send_failed")
@@ -298,7 +394,7 @@ export async function runAutoFollowups(
     await Promise.all(
       candidates.slice(i, i + CONCURRENCY).map((c) =>
         handle(c).catch((e) => {
-          console.error("[AutoFollowup] Failed for", c.contactId, e)
+          console.error("[AutoFollowup] Failed for", c.contactIds[0], e)
           skip("error")
         })
       )

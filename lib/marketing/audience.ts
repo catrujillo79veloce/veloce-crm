@@ -2,13 +2,14 @@
 // Marketing audience resolver.
 //
 // Turns a saved audience filter into a list of contact IDs that have a
-// WhatsApp number. campaignSendDecision then says, per customer, whether the
-// campaign goes out and from which number (lib/whatsapp/customer-route.ts).
+// WhatsApp number. planCampaign then says, per phone, whether the campaign
+// goes out and from which number (lib/whatsapp/customer-route.ts). A customer
+// saved as two contacts is one phone: they get the campaign once.
 // ---------------------------------------------------------------------------
 
 import type { WhatsAppProvider } from "@/lib/integrations/whatsapp"
 import type { createAdminClient } from "@/lib/supabase/admin"
-import type { WhatsAppRoute } from "@/lib/whatsapp/customer-route"
+import { phoneKey, type WhatsAppRoute } from "@/lib/whatsapp/customer-route"
 
 type AdminClient = ReturnType<typeof createAdminClient>
 
@@ -111,4 +112,48 @@ export function campaignSendDecision(
   // Never wrote on WhatsApp, or wrote to the old number: Meta's template.
   if (route?.provider === "telnyx") return { send: false, reason: "shop_number" }
   return { send: true, provider: "meta" }
+}
+
+/** Same person, same phone: the key that de-duplicates an audience. */
+function phoneOf(contact: AudienceContact): string {
+  return phoneKey(contact.whatsapp_phone) || `id:${contact.id}`
+}
+
+/** How many different phones (people) an audience reaches at most. */
+export function countPhones(contacts: AudienceContact[]): number {
+  return new Set(contacts.map(phoneOf)).size
+}
+
+export interface CampaignPlan<C extends AudienceContact = AudienceContact> {
+  /** One entry per phone that gets the campaign, with the number to use. */
+  send: { contact: C; provider: WhatsAppProvider }[]
+  /** Phones left out: free text, and their number's 24 hours are over. */
+  windowClosed: number
+  /** Phones left out: template, and they talk to the 305. */
+  shopNumber: number
+  /** Extra contacts of a phone already counted (not sent twice). */
+  duplicates: number
+}
+
+/** Who gets a campaign: once per phone, on the number that phone talks to. */
+export function planCampaign<C extends AudienceContact>(
+  mode: CampaignMode,
+  contacts: C[],
+  routes: Map<string, WhatsAppRoute>
+): CampaignPlan<C> {
+  const plan: CampaignPlan<C> = { send: [], windowClosed: 0, shopNumber: 0, duplicates: 0 }
+  const phones = new Set<string>()
+  for (const contact of contacts) {
+    const phone = phoneOf(contact)
+    if (phones.has(phone)) {
+      plan.duplicates++
+      continue
+    }
+    phones.add(phone)
+    const decision = campaignSendDecision(mode, routes.get(contact.id))
+    if (decision.send) plan.send.push({ contact, provider: decision.provider })
+    else if (decision.reason === "shop_number") plan.shopNumber++
+    else plan.windowClosed++
+  }
+  return plan
 }

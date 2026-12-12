@@ -16,7 +16,7 @@ import {
   resolveWhatsAppRoutes,
   routeFromNewest,
 } from "@/lib/whatsapp/customer-route"
-import { fakeSupabase } from "@/lib/testing/fake-supabase"
+import { FakeSupabase, type Row } from "@/lib/test-support/fake-supabase"
 import type { createAdminClient } from "@/lib/supabase/admin"
 
 type AdminClient = ReturnType<typeof createAdminClient>
@@ -35,8 +35,27 @@ function inbound(contactId: string, hours: number, provider?: "telnyx") {
   }
 }
 
-function db(tables: Record<string, Record<string, unknown>[]>) {
-  return fakeSupabase(tables) as unknown as AdminClient
+function db(tables: Record<string, Row[]>): AdminClient {
+  return new FakeSupabase(tables).client
+}
+
+/** Reads of `table` fail, as when the database is unreachable. */
+function failingOn(table: string, tables: Record<string, Row[]>): AdminClient {
+  const fake = new FakeSupabase(tables)
+  const failure = { data: null, error: { message: "connection reset" } }
+  // Any chain of builder calls; awaiting it gives the error.
+  const broken: unknown = new Proxy(
+    {},
+    {
+      get: (_target, prop) =>
+        prop === "then"
+          ? (resolve: (value: typeof failure) => unknown) => resolve(failure)
+          : () => broken,
+    }
+  )
+  return {
+    from: (name: string) => (name === table ? broken : fake.from(name)),
+  } as unknown as AdminClient
 }
 
 test("the number comes from channel_metadata.provider; no field means Meta", () => {
@@ -47,13 +66,19 @@ test("the number comes from channel_metadata.provider; no field means Meta", () 
   assert.equal(providerOf("telnyx"), "meta")
 })
 
-test("one phone matches however it was stored", () => {
+test("one phone matches however it was stored: +57, 57 or bare 10 digits", () => {
   assert.equal(phoneKey("+57 300 111 2233"), "573001112233")
   assert.equal(phoneKey("3001112233"), "573001112233")
   assert.equal(phoneKey(null), "")
-  const variants = phoneVariants("+573001112233")
-  assert.ok(variants.includes("+573001112233"))
-  assert.ok(variants.includes("573001112233"))
+  for (const stored of ["+573001112233", "573001112233", "3001112233"]) {
+    assert.deepEqual(
+      phoneVariants(stored).sort(),
+      ["+573001112233", "3001112233", "573001112233"].sort(),
+      stored
+    )
+  }
+  // Not Colombian: no local form is made up.
+  assert.deepEqual(phoneVariants("+15551234567").sort(), ["+15551234567", "15551234567"])
   assert.deepEqual(phoneVariants(""), [])
 })
 
@@ -131,7 +156,7 @@ test("a newer message saved on a duplicate contact counts", async () => {
   const supabase = db({
     crm_contacts: [
       { id: "a", whatsapp_phone: "+573001112233" },
-      { id: "dup", whatsapp_phone: "573001112233" },
+      { id: "dup", whatsapp_phone: "3001112233" },
       { id: "other", whatsapp_phone: "+573009998877" },
     ],
     crm_interactions: [
@@ -178,13 +203,12 @@ test("someone who never wrote on WhatsApp gets the old number, window closed", a
 })
 
 test("a database error is raised, never turned into a guess", async () => {
-  const supabase = fakeSupabase(
-    { crm_contacts: [], crm_interactions: [] },
-    { failingTables: ["crm_interactions"] }
-  ) as unknown as AdminClient
-  await assert.rejects(
-    resolveWhatsAppRoute(supabase, { id: "a", whatsapp_phone: "+573001112233" }, NOW)
-  )
+  const contact = { id: "a", whatsapp_phone: "+573001112233" }
+  for (const table of ["crm_contacts", "crm_interactions"]) {
+    const supabase = failingOn(table, { crm_contacts: [contact], crm_interactions: [] })
+    await assert.rejects(resolveWhatsAppRoute(supabase, contact, NOW), table)
+    await assert.rejects(openWindowRoutes(supabase, [contact], NOW), table)
+  }
 })
 
 test("broadcasts: only open windows, each on its own number", async () => {
@@ -222,4 +246,32 @@ test("broadcasts: only open windows, each on its own number", async () => {
   assert.deepEqual(all.get("instagramOnly"), { provider: "meta", windowOpen: false })
   assert.deepEqual(all.get("onOld"), { provider: "meta", windowOpen: true })
   assert.equal(all.size, contacts.length)
+})
+
+test("broadcasts: a busy batch still finds the quieter customers", async () => {
+  // With one row per read, the first read sees only the busiest customer;
+  // the others are looked up one by one.
+  const contacts = [
+    { id: "busy", whatsapp_phone: "+573000000006" },
+    { id: "quiet305", whatsapp_phone: "+573000000007" },
+    { id: "quietOld", whatsapp_phone: "+573000000008" },
+    { id: "gone", whatsapp_phone: "+573000000009" },
+  ]
+  const supabase = db({
+    crm_contacts: contacts,
+    crm_interactions: [
+      inbound("busy", 0.5),
+      inbound("busy", 1),
+      inbound("quiet305", 10, "telnyx"),
+      inbound("quietOld", 20),
+      inbound("gone", 26, "telnyx"),
+    ],
+  })
+
+  const open = await openWindowRoutes(supabase, contacts, NOW, { pageSize: 1 })
+  assert.deepEqual(Object.fromEntries(open), {
+    busy: { provider: "meta", windowOpen: true },
+    quiet305: { provider: "telnyx", windowOpen: true },
+    quietOld: { provider: "meta", windowOpen: true },
+  })
 })
