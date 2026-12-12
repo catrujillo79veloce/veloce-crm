@@ -4,10 +4,16 @@
 // Sends a friendly WhatsApp asking a happy customer to leave a Google review,
 // including the store's direct review link. Logs every attempt in
 // crm_review_requests so we never ask twice for the same source event.
+// It goes out on the number the customer is talking to, and only while that
+// number's 24-hour window is open (otherwise it would never be delivered).
 // ---------------------------------------------------------------------------
 
 import type { createAdminClient } from "@/lib/supabase/admin"
 import { sendWhatsAppMessage } from "@/lib/integrations/whatsapp"
+import {
+  resolveWhatsAppRoute,
+  type WhatsAppRoute,
+} from "@/lib/whatsapp/customer-route"
 
 type AdminClient = ReturnType<typeof createAdminClient>
 
@@ -81,9 +87,26 @@ export async function sendReviewRequest({
     return { ok: false, reason: "no_phone" }
   }
 
-  // 4. Send
+  // 4. Which number: the one this customer is talking to (the 305 or the old
+  // one), and only while it may still send them free text. Neither outcome
+  // is logged, so a later run can still ask once the customer writes again.
+  let route: WhatsAppRoute
+  try {
+    route = await resolveWhatsAppRoute(supabase, {
+      id: contactId,
+      whatsapp_phone: phone,
+    })
+  } catch (e) {
+    console.error("[ReviewRequest] Route lookup failed:", e)
+    return { ok: false, reason: "route_lookup_failed" }
+  }
+  if (!route.windowOpen) return { ok: false, reason: "window_closed" }
+
+  // 5. Send
   const message = buildMessage(contact?.first_name ?? "", link.trim())
-  const sent = await sendWhatsAppMessage(phone, message)
+  const sent = await sendWhatsAppMessage(phone, message, {
+    provider: route.provider,
+  })
 
   await logRequest(
     supabase,
@@ -101,7 +124,11 @@ export async function sendReviewRequest({
       type: "whatsapp_message",
       direction: "outbound",
       body: message,
-      channel_metadata: { review_request: true, source_type: sourceType },
+      channel_metadata: {
+        review_request: true,
+        source_type: sourceType,
+        provider: route.provider,
+      },
       occurred_at: new Date().toISOString(),
     })
   }
