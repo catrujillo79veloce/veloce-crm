@@ -107,7 +107,7 @@ async function handle(body: any): Promise<void> {
       if (failure) {
         await alertAdminSystemFailure(
           failure.kind,
-          `Telnyx no entregó un mensaje (${event.code}: ${event.title}). ${failure.hint}`
+          `Telnyx no entregó un mensaje${event.recipient ? ` para ${event.recipient}` : ""} (${event.code}: ${event.title}). ${failure.hint}`
         )
       }
       return

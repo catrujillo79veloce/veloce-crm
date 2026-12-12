@@ -182,6 +182,7 @@ test("a message Telnyx accepted but could not deliver is reported", () => {
   assert.deepEqual(event, {
     kind: "send_failed",
     telnyxId: "tx-out-1",
+    recipient: "+573001112233",
     status: "delivery_failed",
     code: "20100",
     title: "Insufficient Funds",

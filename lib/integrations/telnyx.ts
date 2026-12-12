@@ -276,7 +276,15 @@ export type TelnyxEvent =
   | { kind: "echo"; echo: BusinessAppEcho }
   | { kind: "id_mapping"; telnyxId: string; whatsappId: string }
   /** Telnyx accepted one of our messages and then failed to deliver it. */
-  | { kind: "send_failed"; telnyxId: string; status: string; code: string; title: string }
+  | {
+      kind: "send_failed"
+      telnyxId: string
+      /** Who it was for (phone or WhatsApp user id), to say which customer. */
+      recipient: string
+      status: string
+      code: string
+      title: string
+    }
   | { kind: "ignored"; reason: string }
 
 const MEDIA_KINDS: WhatsAppMediaKind[] = [
@@ -450,6 +458,7 @@ export function parseTelnyxWebhook(webhook: Json): TelnyxEvent {
     return {
       kind: "send_failed",
       telnyxId,
+      recipient: phoneOf(payload.to),
       status: recipientStatus,
       code: String(firstError?.code ?? ""),
       title: String(firstError?.title ?? firstError?.detail ?? ""),

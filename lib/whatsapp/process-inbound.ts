@@ -45,6 +45,7 @@ import { isLatestInbound, transcribeOutboundAudios } from "@/lib/ai/reply-guards
 import { applyIntentTag } from "@/lib/ai/apply-intent-tag"
 import { isOwnPhone } from "@/lib/ai/operators"
 import { sendFailureAlert } from "@/lib/integrations/send-failures"
+import { crmContactUrl } from "@/lib/ai/notify-admin"
 
 // Allow up to 60s for AI response generation + WhatsApp send
 
@@ -473,7 +474,7 @@ export async function processWhatsAppMessages(
         if (failure) {
           await alertAdminSystemFailure(
             failure.kind,
-            `No se pudo enviar la respuesta del bot: ${sent.error}. ${failure.hint}`
+            `No se pudo enviar la respuesta del bot a ${contactName} (${crmContactUrl(contactId)}): ${sent.error}. ${failure.hint}`
           )
         }
       }
