@@ -2,11 +2,13 @@
 // Marketing audience resolver.
 //
 // Turns a saved audience filter into a list of contact IDs that have a
-// WhatsApp number. For freeform campaigns, the send step further restricts to
-// contacts active in the last 24h (WhatsApp policy).
+// WhatsApp number. campaignSendDecision then says, per customer, whether the
+// campaign goes out and from which number (lib/whatsapp/customer-route.ts).
 // ---------------------------------------------------------------------------
 
+import type { WhatsAppProvider } from "@/lib/integrations/whatsapp"
 import type { createAdminClient } from "@/lib/supabase/admin"
+import type { WhatsAppRoute } from "@/lib/whatsapp/customer-route"
 
 type AdminClient = ReturnType<typeof createAdminClient>
 
@@ -75,18 +77,38 @@ export async function resolveAudience(
   return (data ?? []).filter((c) => c.whatsapp_phone) as AudienceContact[]
 }
 
-/** Contact IDs with an inbound message in the last 24h (freeform-eligible). */
-export async function activeWithin24h(
-  supabase: AdminClient,
-  contactIds: string[]
-): Promise<Set<string>> {
-  if (contactIds.length === 0) return new Set()
-  const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString()
-  const { data } = await supabase
-    .from("crm_interactions")
-    .select("contact_id")
-    .in("contact_id", contactIds)
-    .eq("direction", "inbound")
-    .gte("occurred_at", since)
-  return new Set((data ?? []).map((r) => r.contact_id as string))
+export type CampaignMode = "freeform" | "template"
+
+export type CampaignSendDecision =
+  | { send: true; provider: WhatsAppProvider }
+  | {
+      send: false
+      /**
+       * window_closed — free text: the customer's number may not write them now.
+       * shop_number   — template: the customer talks to the 305, and templates
+       *                 exist only on the old number (none set up via Telnyx).
+       */
+      reason: "window_closed" | "shop_number"
+    }
+
+/**
+ * Whether one customer gets the campaign, and from which number.
+ *
+ * A campaign goes out on the number the customer talks to. Free text needs
+ * that number's 24-hour window open. Templates only exist on the old number
+ * (Meta), so a customer of the 305 is left out rather than sent a template
+ * from a number the shop does not watch.
+ */
+export function campaignSendDecision(
+  mode: CampaignMode,
+  route: WhatsAppRoute | undefined
+): CampaignSendDecision {
+  if (mode === "freeform") {
+    return route?.windowOpen
+      ? { send: true, provider: route.provider }
+      : { send: false, reason: "window_closed" }
+  }
+  // Never wrote on WhatsApp, or wrote to the old number: Meta's template.
+  if (route?.provider === "telnyx") return { send: false, reason: "shop_number" }
+  return { send: true, provider: "meta" }
 }

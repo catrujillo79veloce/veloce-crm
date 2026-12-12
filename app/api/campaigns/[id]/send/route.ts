@@ -3,18 +3,27 @@ import { createServerSupabaseClient } from "@/lib/supabase/server"
 import { createAdminClient } from "@/lib/supabase/admin"
 import {
   resolveAudience,
-  activeWithin24h,
+  campaignSendDecision,
   type AudienceFilter,
+  type CampaignMode,
 } from "@/lib/marketing/audience"
 import {
   sendWhatsAppMessage,
   sendWhatsAppTemplate,
 } from "@/lib/integrations/whatsapp"
+import {
+  openWindowRoutes,
+  resolveWhatsAppRoutes,
+  type WhatsAppRoute,
+} from "@/lib/whatsapp/customer-route"
 
 // ---------------------------------------------------------------------------
 // POST /api/campaigns/[id]/send
 // Resolves the audience, sends, records per-recipient status and totals.
-// freeform mode only sends to contacts active in the last 24h (WhatsApp rule).
+// Each customer gets it from the number they talk to (305 or old number):
+//   - freeform: only customers whose window is open on that number;
+//   - template: templates exist only on the old number, so customers of the
+//     305 are left out (counted in skippedShopNumber, shown on screen).
 // ---------------------------------------------------------------------------
 
 export const maxDuration = 60
@@ -51,37 +60,58 @@ export async function POST(
 
   // Resolve audience
   const contacts = await resolveAudience(admin, campaign.audience as AudienceFilter)
+  const mode: CampaignMode = campaign.mode === "template" ? "template" : "freeform"
 
-  // freeform → restrict to 24h window
-  let eligible = contacts
-  let skipped = 0
-  if (campaign.mode === "freeform") {
-    const within = await activeWithin24h(
-      admin,
-      contacts.map((c) => c.id)
+  // Which number each customer talks to (and, for free text, whether it may
+  // still write them).
+  let routes: Map<string, WhatsAppRoute>
+  try {
+    routes =
+      mode === "freeform"
+        ? await openWindowRoutes(admin, contacts)
+        : await resolveWhatsAppRoutes(admin, contacts)
+  } catch (e) {
+    console.error("[Campaign] Route lookup failed:", e)
+    await admin.from("crm_campaigns").update({ status: "draft" }).eq("id", id)
+    return NextResponse.json(
+      {
+        error:
+          "No se pudo revisar por cuál número escribe cada cliente. No se envió nada; intenta de nuevo.",
+      },
+      { status: 500 }
     )
-    eligible = contacts.filter((c) => within.has(c.id))
-    skipped = contacts.length - eligible.length
   }
 
   let sent = 0
   let failed = 0
+  let skipped = 0
+  let skippedShopNumber = 0
 
-  for (const c of eligible) {
+  for (const c of contacts) {
+    const decision = campaignSendDecision(mode, routes.get(c.id))
+    if (!decision.send) {
+      skipped++
+      if (decision.reason === "shop_number") skippedShopNumber++
+      continue
+    }
+
     const personalized =
-      campaign.mode === "freeform"
+      mode === "freeform"
         ? (campaign.body as string).replace(/\{nombre\}/gi, c.first_name || "")
         : ""
 
+    // Templates only exist on the old number: decision.provider is "meta".
     const result =
-      campaign.mode === "template"
+      mode === "template"
         ? await sendWhatsAppTemplate(
             c.whatsapp_phone,
             campaign.template_name as string,
             (campaign.template_lang as string) || "es",
             [c.first_name || ""]
           )
-        : await sendWhatsAppMessage(c.whatsapp_phone, personalized)
+        : await sendWhatsAppMessage(c.whatsapp_phone, personalized, {
+            provider: decision.provider,
+          })
 
     await admin.from("crm_campaign_recipients").upsert(
       {
@@ -102,10 +132,14 @@ export async function POST(
         type: "whatsapp_message",
         direction: "outbound",
         body:
-          campaign.mode === "freeform"
+          mode === "freeform"
             ? personalized
             : `[Plantilla: ${campaign.template_name}]`,
-        channel_metadata: { campaign_id: id, marketing: true },
+        channel_metadata: {
+          campaign_id: id,
+          marketing: true,
+          provider: decision.provider,
+        },
         occurred_at: new Date().toISOString(),
       })
     } else {
@@ -124,5 +158,5 @@ export async function POST(
     })
     .eq("id", id)
 
-  return NextResponse.json({ status: "ok", sent, failed, skipped })
+  return NextResponse.json({ status: "ok", sent, failed, skipped, skippedShopNumber })
 }

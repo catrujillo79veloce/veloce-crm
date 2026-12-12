@@ -35,6 +35,7 @@ import { sendFacebookMessage } from "@/lib/integrations/facebook"
 import { sendInstagramMessage } from "@/lib/integrations/instagram"
 import { sendWhatsAppMessage } from "@/lib/integrations/whatsapp"
 import type { createAdminClient } from "@/lib/supabase/admin"
+import { resolveWhatsAppRoute } from "@/lib/whatsapp/customer-route"
 
 type AdminClient = ReturnType<typeof createAdminClient>
 
@@ -223,6 +224,19 @@ export async function runAutoFollowups(
       return skip("operator")
     }
 
+    // WhatsApp: write from the number the customer is talking to (the 305 or
+    // the old one). The other number has no window with them, so its message
+    // would be accepted and then never delivered.
+    const route =
+      channel === "whatsapp"
+        ? await resolveWhatsAppRoute(
+            supabase,
+            { id: contactId, whatsapp_phone: String(recipient) },
+            now
+          )
+        : null
+    if (route && !route.windowOpen) return skip("window_closed")
+
     const draft = await generateFollowupMessage(toConversationHistory(rows))
     if (!draft) return skip("ai_failed")
     if (draft.includes(NO_FOLLOWUP)) return skip("nothing_to_add")
@@ -235,8 +249,8 @@ export async function runAutoFollowups(
     if (!text) return skip("empty")
 
     const sent =
-      channel === "whatsapp"
-        ? await sendWhatsAppMessage(String(recipient), text)
+      route
+        ? await sendWhatsAppMessage(String(recipient), text, { provider: route.provider })
         : channel === "instagram"
           ? await sendInstagramMessage(String(recipient), text)
           : await sendFacebookMessage(String(recipient), text)
@@ -252,7 +266,11 @@ export async function runAutoFollowups(
       type,
       direction: "outbound",
       body: text,
-      channel_metadata: { ai_generated: true, followup: true },
+      channel_metadata: {
+        ai_generated: true,
+        followup: true,
+        ...(route ? { provider: route.provider } : {}),
+      },
       occurred_at: new Date().toISOString(),
     }
     let { error: saveError } = await supabase.from("crm_interactions").insert(row)

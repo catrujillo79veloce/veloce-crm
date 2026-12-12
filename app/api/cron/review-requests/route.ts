@@ -9,8 +9,9 @@ import { sendReviewRequest } from "@/lib/ai/review-request"
 // reservations) and sends a Google review request via WhatsApp once per event.
 //
 // Triggered by Vercel Cron (hourly). Protected by CRON_SECRET when configured.
-// Respects the WhatsApp 24h window: only auto-sends to contacts who have an
-// inbound message in the last 24h; others are skipped (use the manual button).
+// Respects the WhatsApp 24h window, per number: sendReviewRequest only sends
+// while the number the customer talks to (305 or old) may still write them,
+// and leaves no record otherwise, so a later run can retry.
 // ---------------------------------------------------------------------------
 
 export const maxDuration = 60
@@ -51,22 +52,9 @@ export async function GET(request: NextRequest) {
   const now = Date.now()
   const windowEnd = new Date(now - delayHours * 3600 * 1000).toISOString()
   const windowStart = new Date(now - 7 * 24 * 3600 * 1000).toISOString()
-  const last24h = new Date(now - 24 * 3600 * 1000).toISOString()
 
   let sent = 0
   let skipped = 0
-
-  // Helper: has the contact messaged us in the last 24h (WhatsApp window open)?
-  async function windowOpen(contactId: string): Promise<boolean> {
-    const { data } = await supabase
-      .from("crm_interactions")
-      .select("id")
-      .eq("contact_id", contactId)
-      .eq("direction", "inbound")
-      .gte("occurred_at", last24h)
-      .limit(1)
-    return !!(data && data.length > 0)
-  }
 
   // 1. Delivered tickets
   const { data: tickets } = await supabase
@@ -85,10 +73,6 @@ export async function GET(request: NextRequest) {
       .maybeSingle()
     if (already) continue
 
-    if (!(await windowOpen(t.contact_id))) {
-      skipped++
-      continue
-    }
     const res = await sendReviewRequest({
       supabase,
       contactId: t.contact_id,
@@ -116,10 +100,6 @@ export async function GET(request: NextRequest) {
       .maybeSingle()
     if (already) continue
 
-    if (!(await windowOpen(r.contact_id))) {
-      skipped++
-      continue
-    }
     const res = await sendReviewRequest({
       supabase,
       contactId: r.contact_id,

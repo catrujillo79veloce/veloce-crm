@@ -3,6 +3,7 @@ import { createServerSupabaseClient } from "@/lib/supabase/server"
 import { createAdminClient } from "@/lib/supabase/admin"
 import { sendWhatsAppMessage, sendWhatsAppMedia } from "@/lib/integrations/whatsapp"
 import { pauseAIForContact } from "@/lib/ai/should-reply"
+import { resolveWhatsAppRoute } from "@/lib/whatsapp/customer-route"
 
 // ---------------------------------------------------------------------------
 // POST - Send outbound WhatsApp message (authenticated CRM users only)
@@ -73,17 +74,37 @@ export async function POST(request: NextRequest) {
       )
     }
 
+    // --- Which number: the one this customer is talking to (305 or old) ---
+    // The admin client reads every duplicate contact of this phone.
+    const admin = createAdminClient()
+    const route = await resolveWhatsAppRoute(admin, contact)
+    if (!route.windowOpen) {
+      // Neither number may send free text now: WhatsApp would accept it and
+      // never deliver it. The shop's phone app has no such limit.
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            "Este cliente lleva más de 24 horas sin escribir por WhatsApp, así que WhatsApp no deja mandarle mensajes desde el CRM. Escríbele desde el celular de la tienda.",
+          errorCode: "window_closed",
+        },
+        { status: 409 }
+      )
+    }
+
     // --- Send message (media or text) ---
     const phone = contact.whatsapp_phone.replace("+", "")
+    const via = { provider: route.provider }
     const result = mediaUrl
       ? await sendWhatsAppMedia(
           phone,
           (mediaKind as "image" | "video" | "audio" | "document") ?? "document",
           mediaUrl,
           text || undefined,
-          filename
+          filename,
+          via
         )
-      : await sendWhatsAppMessage(phone, text)
+      : await sendWhatsAppMessage(phone, text, via)
 
     if (!result.ok) {
       return NextResponse.json(
@@ -112,6 +133,7 @@ export async function POST(request: NextRequest) {
         channel_metadata: {
           phone: contact.whatsapp_phone,
           sent_by: teamMember.id,
+          provider: route.provider,
         },
         occurred_at: new Date().toISOString(),
       })
@@ -125,7 +147,7 @@ export async function POST(request: NextRequest) {
     // We need the admin client because RLS may not allow the team member
     // to update arbitrary contact rows directly.
     try {
-      await pauseAIForContact(createAdminClient(), contactId)
+      await pauseAIForContact(admin, contactId)
     } catch (e) {
       console.error("[WhatsApp Send] AI pause failed:", e)
     }

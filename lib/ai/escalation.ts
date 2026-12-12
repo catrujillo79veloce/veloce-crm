@@ -23,6 +23,10 @@ import { sendFacebookMessage } from "@/lib/integrations/facebook"
 import { sendPush } from "@/lib/push/send"
 import { createAdminClient } from "@/lib/supabase/admin"
 import { isOperatorPhone, sendToOperators } from "@/lib/ai/operators"
+import {
+  resolveWhatsAppRoute,
+  type WhatsAppRoute,
+} from "@/lib/whatsapp/customer-route"
 
 type AdminClient = ReturnType<typeof createAdminClient>
 export type AlertChannel = "whatsapp" | "instagram" | "facebook"
@@ -296,6 +300,33 @@ export async function handleAdminReply(params: {
     return true
   }
 
+  // WhatsApp: answer from the number the customer is talking to (the 305 or
+  // the old one). The other number has no window with them: its message
+  // would be accepted, never delivered, and we would still say "✅ Enviado".
+  let route: WhatsAppRoute | null = null
+  if (channel === "whatsapp") {
+    try {
+      route = await resolveWhatsAppRoute(supabase, {
+        id: contactId,
+        whatsapp_phone: String(recipient),
+      })
+    } catch (e) {
+      console.error("[AdminReply] Route lookup failed:", e)
+      await sendWhatsAppMessage(
+        ADMIN_PHONE,
+        "⚠️ No pude revisar por cuál número escribe ese cliente, así que NO lo envié. Respóndele desde el CRM o desde el celular de la tienda."
+      )
+      return true
+    }
+    if (!route.windowOpen) {
+      await sendWhatsAppMessage(
+        ADMIN_PHONE,
+        `⚠️ No lo envié: ${name} lleva más de 24 horas sin escribir por WhatsApp, y WhatsApp no deja mandarle mensajes libres. Escríbele desde el celular de la tienda.`
+      )
+      return true
+    }
+  }
+
   // Claim the message BEFORE sending. Meta retries webhooks, and the unique
   // index on channel_message_id makes the second attempt fail right here
   // instead of sending the customer the same answer twice.
@@ -307,7 +338,11 @@ export async function handleAdminReply(params: {
       direction: "outbound",
       body,
       channel_message_id: `admin-reply:${messageId}`,
-      channel_metadata: { human_reply: true, via: "admin_whatsapp_reply" },
+      channel_metadata: {
+        human_reply: true,
+        via: "admin_whatsapp_reply",
+        ...(route ? { provider: route.provider } : {}),
+      },
       occurred_at: new Date().toISOString(),
     })
     .select("id")
@@ -324,8 +359,8 @@ export async function handleAdminReply(params: {
   }
 
   const sent =
-    channel === "whatsapp"
-      ? await sendWhatsAppMessage(String(recipient), body)
+    route
+      ? await sendWhatsAppMessage(String(recipient), body, { provider: route.provider })
       : channel === "instagram"
         ? await sendInstagramMessage(String(recipient), body, { humanAgent: true })
         : await sendFacebookMessage(String(recipient), body, { humanAgent: true })

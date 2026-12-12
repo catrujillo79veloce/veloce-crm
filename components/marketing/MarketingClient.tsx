@@ -77,8 +77,8 @@ export default function MarketingClient() {
       !confirm(
         `¿Enviar "${c.name}" a ${c.total_recipients} contacto(s)?` +
           (c.mode === "freeform"
-            ? "\n\nModo mensaje libre: solo se envía a quienes te escribieron en las últimas 24h."
-            : "")
+            ? "\n\nModo mensaje libre: solo se envía a quienes te escribieron por WhatsApp en las últimas 24h. A cada uno le llega desde el número al que escribió (305 o número viejo)."
+            : "\n\nModo plantilla: las plantillas solo salen por el número viejo. Los clientes que le escriben al 305 quedan por fuera.")
       )
     )
       return
@@ -92,7 +92,10 @@ export default function MarketingClient() {
       }
       toast(
         "success",
-        `Enviados: ${body.sent} · Fallidos: ${body.failed} · Omitidos: ${body.skipped}`
+        `Enviados: ${body.sent} · Fallidos: ${body.failed} · Omitidos: ${body.skipped}` +
+          (body.skippedShopNumber > 0
+            ? ` (${body.skippedShopNumber} escriben al 305: las plantillas solo salen por el número viejo)`
+            : "")
       )
       fetchCampaigns()
     } catch {
@@ -128,7 +131,9 @@ export default function MarketingClient() {
         <strong>Importante (regla de WhatsApp):</strong> para enviar promociones
         a clientes fuera de 24h necesitas una <em>plantilla aprobada por Meta</em>
         (modo Plantilla). El modo <em>Mensaje libre</em> solo llega a quienes te
-        escribieron en las últimas 24h.
+        escribieron en las últimas 24h, desde el número al que escribieron.
+        Las plantillas solo salen por el número viejo: los clientes que le
+        escriben al 305 no las reciben.
       </div>
 
       {showForm && (
@@ -190,7 +195,10 @@ export default function MarketingClient() {
                         )}
                         {c.skipped_count > 0 && (
                           <span className="text-gray-400">
-                            {c.skipped_count} omitidos (fuera de 24h)
+                            {c.skipped_count} omitidos{" "}
+                            {c.mode === "template"
+                              ? "(escriben al 305)"
+                              : "(fuera de 24h)"}
                           </span>
                         )}
                       </>
@@ -258,7 +266,11 @@ function NewCampaignForm({
   const [templateName, setTemplateName] = useState("")
   const [templateLang, setTemplateLang] = useState("es")
   const [selectedTags, setSelectedTags] = useState<string[]>([])
-  const [preview, setPreview] = useState<{ total: number; within24h: number } | null>(null)
+  const [preview, setPreview] = useState<{
+    total: number
+    within24h: number
+    shopNumber?: number
+  } | null>(null)
   const [submitting, setSubmitting] = useState(false)
 
   const audience = { tags: selectedTags.length > 0 ? selectedTags : undefined }
@@ -268,15 +280,21 @@ function NewCampaignForm({
       fetch("/api/campaigns/preview", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ audience }),
+        body: JSON.stringify({ audience, mode }),
       })
         .then((r) => r.json())
-        .then((d) => setPreview({ total: d.total ?? 0, within24h: d.within24h ?? 0 }))
+        .then((d) =>
+          setPreview({
+            total: d.total ?? 0,
+            within24h: d.within24h ?? 0,
+            shopNumber: typeof d.shopNumber === "number" ? d.shopNumber : undefined,
+          })
+        )
         .catch(() => setPreview(null))
     }, 300)
     return () => clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedTags.join(",")])
+  }, [selectedTags.join(","), mode])
 
   function toggleTag(name: string) {
     setSelectedTags((prev) =>
@@ -411,6 +429,13 @@ function NewCampaignForm({
               <span className="text-gray-400">
                 {" "}
                 · {preview.within24h} dentro de 24h (los que recibirán)
+              </span>
+            )}
+            {mode === "template" && preview.shopNumber !== undefined && (
+              <span className="text-gray-400">
+                {" "}
+                · {preview.shopNumber} escriben al 305 y no recibirán la
+                plantilla (solo sale por el número viejo)
               </span>
             )}
           </p>
