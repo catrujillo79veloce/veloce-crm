@@ -92,7 +92,7 @@ export function buildAdContext(
 
 /** The columns of crm_interactions the history is built from. */
 export const HISTORY_COLUMNS =
-  "direction, body, media_type, media_caption, transcription, vision_caption, channel_message_id, channel_metadata"
+  "direction, body, media_type, media_caption, transcription, vision_caption, channel_message_id, channel_metadata, occurred_at"
 
 export interface HistoryRow {
   direction: string
@@ -102,8 +102,29 @@ export interface HistoryRow {
   transcription?: string | null
   vision_caption?: string | null
   channel_message_id?: string | null
-  /** Holds `referral` on the message that arrived from an ad. */
+  /**
+   * Holds `referral` on the message that arrived from an ad, and `automated`
+   * on what the WhatsApp Business app sent by itself.
+   */
   channel_metadata?: unknown
+  occurred_at?: string | null
+}
+
+/**
+ * How a message the WhatsApp Business app sent by itself (greeting, away
+ * message, an ad's auto-reply) reaches the bot. Without it the bot took the
+ * greeting for something it had said and either repeated it or answered as if
+ * the customer had not just been greeted.
+ */
+export const APP_AUTOMATIC_MESSAGE_LABEL =
+  "[Mensaje automatico de la app WhatsApp Business: le llego al cliente apenas escribio. No lo escribiste tu y el cliente ya lo leyo: no repitas lo que dice]"
+
+function isAppAutomaticMessage(row: HistoryRow): boolean {
+  return (
+    !!row.channel_metadata &&
+    typeof row.channel_metadata === "object" &&
+    (row.channel_metadata as { automated?: unknown }).automated === true
+  )
 }
 
 /**
@@ -127,6 +148,15 @@ export function toConversationHistory(
     if (currentMessageId && row.channel_message_id === currentMessageId) continue
 
     if (row.direction !== "inbound") {
+      if (isAppAutomaticMessage(row)) {
+        if (row.body) {
+          history.push({
+            role: "assistant",
+            content: `${APP_AUTOMATIC_MESSAGE_LABEL}: ${row.body}`,
+          })
+        }
+        continue
+      }
       // A voice note sent by the team has no body: carry what was said (or at
       // least that something was said) so the bot does not contradict it.
       const spoken =

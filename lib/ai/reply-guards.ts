@@ -1,6 +1,7 @@
 // Small guards run around the bot's reply in every channel webhook.
 
 import type { createAdminClient } from "@/lib/supabase/admin"
+import { shouldAIReply } from "@/lib/ai/should-reply"
 import { transcribeAudio } from "@/lib/ai/transcribe"
 
 type Admin = ReturnType<typeof createAdminClient>
@@ -82,4 +83,25 @@ export async function isLatestInbound(
   const answerable =
     !!data.body || data.media_type === "audio" || data.media_type === "image"
   return !answerable
+}
+
+/**
+ * Last look once the reply is written, right before anything goes out.
+ *
+ * Writing it takes ~10 s (up to ~40 s with a photo). Meanwhile the customer
+ * may have written again (the newer run answers instead), or someone at the
+ * shop may have answered from the phone or the inbox, or the bot may have been
+ * switched off. The pause was checked before writing; check it again so the
+ * bot's reply never lands on top of a person's.
+ */
+export async function replyStillWanted(
+  supabase: Admin,
+  contactId: string,
+  type: string,
+  messageId: string | null | undefined
+): Promise<{ ok: boolean; reason?: string }> {
+  if (!(await isLatestInbound(supabase, contactId, type, messageId))) {
+    return { ok: false, reason: "newer_message" }
+  }
+  return shouldAIReply(supabase, contactId)
 }

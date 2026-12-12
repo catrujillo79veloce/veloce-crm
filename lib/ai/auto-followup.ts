@@ -77,6 +77,10 @@ function meta(row: ThreadRow): Record<string, unknown> {
  * Pure — the time and the rows are passed in — so it can be tested.
  */
 export function decideFollowup(thread: ThreadRow[], now: Date): FollowupDecision {
+  // The WhatsApp Business app's own greeting / away message is saved in the
+  // thread but nobody wrote it: it neither counts as a person writing last nor
+  // as the bot's answer.
+  thread = thread.filter((row) => meta(row).automated !== true)
   const newest = thread[0]
   if (!newest) return { send: false, reason: "empty_thread" }
   if (newest.direction !== "outbound") {

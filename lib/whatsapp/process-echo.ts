@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// Messages the team sends from the WhatsApp Business app.
+// Messages sent from the WhatsApp Business app on the shop phone.
 //
 // With coexistence, people at the shop keep answering customers from the
 // phone. Each of those messages arrives here as an "echo". Two things follow:
@@ -8,6 +8,11 @@
 //      history show what the customer was actually told.
 //   2. The bot steps back for that customer (the same takeover rule as a
 //      reply from the CRM inbox), so it never talks over a person.
+//
+// The app also sends messages by itself (greeting, away message, the reply set
+// up on an ad), and those arrive as echoes too. They are saved like any other,
+// but marked `automated` and they do NOT make the bot step back: nobody took
+// the conversation over. How they are told apart: lib/whatsapp/echo-kind.ts.
 // ---------------------------------------------------------------------------
 
 import { isAdminPhone } from "@/lib/ai/escalation"
@@ -15,35 +20,76 @@ import { pauseAIForContact } from "@/lib/ai/should-reply"
 import type { BusinessAppEcho } from "@/lib/integrations/telnyx"
 import type { createAdminClient } from "@/lib/supabase/admin"
 import { normalizePhone } from "@/lib/utils"
+import {
+  AUTO_MAX_SECONDS,
+  OPENING_GRACE_SECONDS,
+  OPENING_LOOKBACK_HOURS,
+  couldBeAutomatic,
+  isAutomaticEcho,
+} from "@/lib/whatsapp/echo-kind"
 
 type AdminClient = ReturnType<typeof createAdminClient>
 
+/**
+ * The customer's own message travels in a separate webhook processed in
+ * parallel, so it can be saved after the app's automatic reply to it arrives
+ * here. Its contact is created as soon as its webhook lands (text: 6 s after
+ * the WhatsApp time, 15 s at worst); the message itself only once a photo or a
+ * voice note has been downloaded and read (up to 20 s). These waits cover
+ * that, and only happen for a long text at the start of a conversation: a
+ * person's reply in a running chat is decided at once.
+ */
+export const CONTACT_WAITS_MS = [1000, 1000, 2000, 3000]
+export const INBOUND_WAITS_MS = [1000, 1000, 1000, 2000, 2000, 3000, 3000, 3000, 4000]
+
+export interface EchoOptions {
+  /** Injected by tests; waits for real otherwise. */
+  sleep?: (ms: number) => Promise<void>
+}
+
+export type EchoOutcome =
+  | "saved"
+  | "automatic"
+  | "duplicate"
+  | "unknown_contact"
+  | "skipped"
+
+const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+
 export async function processBusinessAppEcho(
   supabase: AdminClient,
-  echo: BusinessAppEcho
-): Promise<"saved" | "duplicate" | "unknown_contact" | "skipped"> {
+  echo: BusinessAppEcho,
+  options: EchoOptions = {}
+): Promise<EchoOutcome> {
+  const sleep = options.sleep ?? realSleep
+
   // The operator's own chat with the shop number is not a customer thread.
   if (await isAdminPhone(echo.to)) return "skipped"
 
   const phone = normalizePhone(echo.to)
-  const { data: contact } = await supabase
-    .from("crm_contacts")
-    .select("id")
-    .eq("whatsapp_phone", phone)
-    .limit(1)
-    .maybeSingle()
+  const mayBeAutomatic = couldBeAutomatic(echo.text)
 
+  let contactIds = await contactsFor(supabase, phone)
+  // A brand-new customer's contact can also still be on its way.
+  for (const ms of mayBeAutomatic ? CONTACT_WAITS_MS : []) {
+    if (contactIds.length > 0) break
+    await sleep(ms)
+    contactIds = await contactsFor(supabase, phone)
+  }
   // Someone the CRM has never seen (a supplier, a friend): nothing to track.
-  if (!contact) return "unknown_contact"
+  if (contactIds.length === 0) return "unknown_contact"
+
+  const automatic =
+    mayBeAutomatic && (await isAutomatic(supabase, echo, contactIds, sleep))
 
   const { error } = await supabase.from("crm_interactions").insert({
-    contact_id: contact.id,
+    contact_id: contactIds[0],
     type: "whatsapp_message",
     direction: "outbound",
     body: echo.text,
     channel_message_id: `echo:${echo.messageId}`,
     channel_metadata: {
-      human_reply: true,
+      ...(automatic ? { automated: true } : { human_reply: true }),
       via: "whatsapp_business_app",
       provider: "telnyx",
     },
@@ -56,6 +102,113 @@ export async function processBusinessAppEcho(
     return "skipped"
   }
 
-  await pauseAIForContact(supabase, contact.id as string)
+  if (automatic) return "automatic"
+
+  // A customer can exist twice (two of their messages creating the contact at
+  // the same moment). Pause every copy: the next message may land on either.
+  await Promise.all(contactIds.map((id) => pauseAIForContact(supabase, id)))
   return "saved"
+}
+
+/** Contacts with this WhatsApp number, most recently active first. */
+async function contactsFor(supabase: AdminClient, phone: string): Promise<string[]> {
+  const { data } = await supabase
+    .from("crm_contacts")
+    .select("id")
+    .eq("whatsapp_phone", phone)
+    .order("updated_at", { ascending: false })
+    .limit(5)
+  return (data ?? []).map((c) => c.id as string)
+}
+
+async function isAutomatic(
+  supabase: AdminClient,
+  echo: BusinessAppEcho,
+  contactIds: string[],
+  sleep: (ms: number) => Promise<void>
+): Promise<boolean> {
+  const echoMs = Date.parse(echo.occurredAt)
+  if (Number.isNaN(echoMs)) return false
+
+  // A running conversation: a person, decided without waiting for anything.
+  if (!(await conversationOpening(supabase, contactIds, echoMs))) return false
+
+  let secondsAfterCustomer = await secondsSinceCustomerWrote(supabase, echoMs, contactIds)
+  for (const ms of INBOUND_WAITS_MS) {
+    if (secondsAfterCustomer !== null) break
+    await sleep(ms)
+    secondsAfterCustomer = await secondsSinceCustomerWrote(supabase, echoMs, contactIds)
+  }
+
+  return isAutomaticEcho({
+    text: echo.text,
+    conversationOpening: true,
+    secondsAfterCustomer,
+  })
+}
+
+/**
+ * Rule 1 of echo-kind.ts: in the OPENING_LOOKBACK_HOURS before the echo,
+ * nothing went to the customer on WhatsApp but the app's own automatic
+ * messages, and the customer wrote nothing older than OPENING_GRACE_SECONDS.
+ * Anything unreadable counts as a running conversation (= a person).
+ */
+async function conversationOpening(
+  supabase: AdminClient,
+  contactIds: string[],
+  echoMs: number
+): Promise<boolean> {
+  const since = new Date(echoMs - OPENING_LOOKBACK_HOURS * 3_600_000).toISOString()
+
+  const sent = await supabase
+    .from("crm_interactions")
+    .select("channel_metadata")
+    .in("contact_id", contactIds)
+    .eq("type", "whatsapp_message")
+    .eq("direction", "outbound")
+    .gt("occurred_at", since)
+    .lt("occurred_at", new Date(echoMs).toISOString())
+    .limit(20)
+  if (sent.error || !sent.data) return false
+  const somethingReal = sent.data.some((row) => {
+    const meta = (row.channel_metadata ?? {}) as Record<string, unknown>
+    return meta.automated !== true
+  })
+  if (somethingReal) return false
+
+  const earlier = await supabase
+    .from("crm_interactions")
+    .select("id")
+    .in("contact_id", contactIds)
+    .eq("type", "whatsapp_message")
+    .eq("direction", "inbound")
+    .gt("occurred_at", since)
+    .lt("occurred_at", new Date(echoMs - OPENING_GRACE_SECONDS * 1000).toISOString())
+    .limit(1)
+  if (earlier.error || !earlier.data) return false
+  return earlier.data.length === 0
+}
+
+/**
+ * Seconds from the customer's latest message to the echo, using the WhatsApp
+ * time of both (not when either was saved: a photo is saved ~15 s late). null
+ * when the customer wrote nothing in the AUTO_MAX_SECONDS before it.
+ */
+async function secondsSinceCustomerWrote(
+  supabase: AdminClient,
+  echoMs: number,
+  contactIds: string[]
+): Promise<number | null> {
+  const { data, error } = await supabase
+    .from("crm_interactions")
+    .select("occurred_at")
+    .in("contact_id", contactIds)
+    .eq("type", "whatsapp_message")
+    .eq("direction", "inbound")
+    .gte("occurred_at", new Date(echoMs - AUTO_MAX_SECONDS * 1000).toISOString())
+    .lte("occurred_at", new Date(echoMs).toISOString())
+    .order("occurred_at", { ascending: false })
+    .limit(1)
+  if (error || !data || data.length === 0) return null
+  return (echoMs - Date.parse(data[0].occurred_at as string)) / 1000
 }
