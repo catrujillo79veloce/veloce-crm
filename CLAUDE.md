@@ -1,6 +1,6 @@
 # CRM de Veloce — contexto para trabajar en este repositorio
 
-Estado al 11 de diciembre de 2026. Este archivo resume qué hace el sistema, qué se
+Estado al 13 de diciembre de 2026. Este archivo resume qué hace el sistema, qué se
 ha cambiado y qué está pendiente. `ESTADO_Y_PLAN.md` (abril) e
 `INFORME_AUDITORIA_2026-08-14.md` son históricos: si contradicen esto, vale esto.
 
@@ -18,7 +18,7 @@ pago ni teléfonos personales. El repositorio es público mientras no se cambie.
 - No manejar llaves ni contraseñas por él: se le guía paso a paso.
 - En textos públicos no poner su nombre; al describir el centro de entrenamiento
   no mencionar la marca del simulador.
-- Antes de publicar: `npx tsc --noEmit` y `npm test` (72 pruebas, `tsx --test`).
+- Antes de publicar: `npx tsc --noEmit` y `npm test` (160 pruebas, `tsx --test`).
   `next build` local falla por las fuentes de Google sin red; confiar en la
   vista previa de Vercel.
 
@@ -83,12 +83,36 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
 
 - Entrada: `app/api/webhooks/telnyx/route.ts` → `lib/whatsapp/process-inbound.ts`
   (la misma lógica que el webhook de Meta). Lo que la tienda escribe desde la app
-  llega como eco (`lib/whatsapp/process-echo.ts`) y pausa el bot 30 min.
+  llega como eco (`lib/whatsapp/process-echo.ts`) y pausa el bot 30 min, en
+  todas las copias del contacto.
+- **Excepción: el saludo y el mensaje de ausencia automáticos de la app.** WhatsApp
+  no los marca como automáticos; `lib/whatsapp/echo-kind.ts` los reconoce así:
+  conversación que empieza (nada enviado en 24 h salvo otros automáticos), sale
+  10 s o menos después del cliente y tiene 60 caracteres o más. Se guardan con
+  `channel_metadata.automated = true`, no pausan el bot y el bot los ve con una
+  etiqueta para no repetir el saludo (`lib/ai/build-ai-input.ts`,
+  `lib/whatsapp/app-greeting.ts`). Vigilar: `select coalesce(channel_metadata->>'automated','persona'), count(*) from crm_interactions where channel_message_id like 'echo:%' group by 1`.
+- Antes de enviar, el bot vuelve a mirar si sigue permitido (`replyStillWanted`):
+  si una persona escribió mientras la IA pensaba, no envía.
+- **Cada envío sale por el número con el que habla el cliente**
+  (`lib/whatsapp/customer-route.ts`): si su último mensaje llegó por el 305, sale
+  por Telnyx; si llegó al número viejo, por Meta. La ventana de 24 h es por
+  número. Lo usan la bandeja (`lib/inbox/send-whatsapp.ts`; responde 409 si la
+  ventana está cerrada), los seguimientos, la respuesta deslizando a un aviso,
+  las reseñas y las campañas (las de plantilla no van a clientes del 305). Con
+  contactos repetidos, seguimientos y campañas mandan uno solo por teléfono.
+  Por eso `WHATSAPP_PROVIDER` no se debe poner: movería los avisos al 305.
+- Destinos de más de 15 dígitos (clientes que ocultan su número) no llaman a la
+  IA mientras no se pueda contestarles por Telnyx (freno en `process-inbound.ts`).
+- TEMPORAL: `lib/integrations/telnyx-capture.ts` guarda solo los campos de
+  identidad de algunos eventos (en `channel_metadata.telnyx_capture` y en
+  `crm_app_settings.debug_telnyx_whatsapp_messages`) para arreglar los clientes
+  sin número ni nombre. Se borra, con esas filas, cuando ese arreglo salga.
 - Envío: `lib/integrations/telnyx.ts`. Como el número no es de Telnyx, cada envío
   lleva `TELNYX_MESSAGING_PROFILE_ID` (sin él Telnyx responde 10004 "Invalid
   source number"). Variables en Vercel: `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`,
   `TELNYX_WHATSAPP_NUMBER`, `TELNYX_MESSAGING_PROFILE_ID`. `WHATSAPP_PROVIDER`
-  no está puesto.
+  no está puesto (ver arriba por qué).
 - En Telnyx: perfil de mensajería "Veloce CRM WhatsApp" asignado al número y
   webhook de la cuenta de WhatsApp apuntando a `/api/webhooks/telnyx`.
 - El número viejo del bot (Meta Cloud API directo) sigue vivo solo para quien
@@ -112,11 +136,17 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
    actualizar variables en Vercel de `veloce-crm` y `veloce-cycling` (revisar
    también taller y contable) → redesplegar y probar → revocar la vieja. Después,
    volver privado el repositorio en GitHub.
-2. **Número único, cabos sueltos:** confirmar que los clientes de los anuncios
-   de reels entran por el 305; confirmar que los avisos llegan; los eventos
-   `whatsapp.messages` del webhook de la cuenta se registran como "Ignored event"
-   (la entrada real llega por el perfil de mensajería); verificar con tráfico la
-   respuesta deslizando a un aviso bajo Telnyx.
+2. **Número único, cabos sueltos:** clientes que ocultan su número (llegan como
+   "CO.…") y nombres de los clientes del 305 (en curso, con la captura temporal);
+   los avisos a operadores salen por el número viejo y no llegan si su ventana de
+   24 h está cerrada (falta plantilla de Meta o notificaciones del CRM, que nadie
+   tiene activadas); confirmar que los clientes de los anuncios de reels entran
+   por el 305; verificar con tráfico la respuesta deslizando a un aviso bajo
+   Telnyx (además, esa respuesta todavía no pausa el bot).
+   Contactos repetidos: un cliente nuevo que manda dos mensajes seguidos queda
+   guardado dos veces y recibe dos respuestas del bot (`reply-guards.ts` y el
+   filtro miran una sola copia); el apagado manual (`toggle-ai`) apaga una sola
+   copia. El envío por Telnyx no tiene tiempo límite (Meta sí, 15 s).
 3. **Estabilidad, parte delicada:** guardar el mensaje entrante antes de
    transcribir/analizar y responder 500 si no se guardó; índices únicos + upsert
    para no duplicar contactos; evitar citas dobles en la agenda (hoy se revisa y
