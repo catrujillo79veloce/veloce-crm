@@ -18,7 +18,7 @@ pago ni teléfonos personales. El repositorio es público mientras no se cambie.
 - No manejar llaves ni contraseñas por él: se le guía paso a paso.
 - En textos públicos no poner su nombre; al describir el centro de entrenamiento
   no mencionar la marca del simulador.
-- Antes de publicar: `npx tsc --noEmit` y `npm test` (160 pruebas, `tsx --test`).
+- Antes de publicar: `npx tsc --noEmit` y `npm test` (182 pruebas, `tsx --test`).
   `next build` local falla por las fuentes de Google sin red; confiar en la
   vista previa de Vercel.
 
@@ -102,8 +102,16 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
   las reseñas y las campañas (las de plantilla no van a clientes del 305). Con
   contactos repetidos, seguimientos y campañas mandan uno solo por teléfono.
   Por eso `WHATSAPP_PROVIDER` no se debe poner: movería los avisos al 305.
-- Destinos de más de 15 dígitos (clientes que ocultan su número) no llaman a la
-  IA mientras no se pueda contestarles por Telnyx (freno en `process-inbound.ts`).
+- **Clientes que ocultan su número:** WhatsApp los manda con un código propio
+  ("CO." + dígitos) en vez del teléfono. Se guarda tal cual en `whatsapp_phone`
+  (`phone` vacío, nombre "Cliente (número oculto)") y Telnyx les contesta a ese
+  código. Una sola normalización (`normalizePhone` + `isWhatsAppUserId` en
+  `lib/utils.ts`) y una sola búsqueda (`lib/whatsapp/contact-address.ts`) para
+  entrada, ecos y ruteo. Los que quedaron guardados como 16 dígitos se corrigen
+  solos cuando el cliente vuelve a escribir o la tienda le contesta.
+- Fallas de Telnyx avisan (`lib/integrations/send-failures.ts`: llave, saldo,
+  perfil, destino rechazado…, con el cliente y su enlace) y `/api/health` revisa
+  llave, saldo y perfil de Telnyx.
 - TEMPORAL: `lib/integrations/telnyx-capture.ts` guarda solo los campos de
   identidad de algunos eventos (en `channel_metadata.telnyx_capture` y en
   `crm_app_settings.debug_telnyx_whatsapp_messages`) para arreglar los clientes
@@ -136,8 +144,9 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
    actualizar variables en Vercel de `veloce-crm` y `veloce-cycling` (revisar
    también taller y contable) → redesplegar y probar → revocar la vieja. Después,
    volver privado el repositorio en GitHub.
-2. **Número único, cabos sueltos:** clientes que ocultan su número (llegan como
-   "CO.…") y nombres de los clientes del 305 (en curso, con la captura temporal);
+2. **Número único, cabos sueltos:** nombres de los clientes del 305 (Telnyx no
+   los manda en `message.received`; en curso, con la captura temporal);
+   confirmar con tráfico que llegan las respuestas a clientes con número oculto;
    los avisos a operadores salen por el número viejo y no llegan si su ventana de
    24 h está cerrada (falta plantilla de Meta o notificaciones del CRM, que nadie
    tiene activadas); confirmar que los clientes de los anuncios de reels entran
