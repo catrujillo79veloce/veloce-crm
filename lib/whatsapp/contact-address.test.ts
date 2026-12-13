@@ -11,6 +11,7 @@ import assert from "node:assert/strict"
 import { isWhatsAppUserId, normalizePhone, whatsappLink } from "@/lib/utils"
 import {
   findWhatsAppContact,
+  findWhatsAppContactByKey,
   findWhatsAppContacts,
   legacyUserIdForm,
   newWhatsAppContact,
@@ -55,8 +56,16 @@ test("only an id past 15 digits has an old form: it can never be a phone", () =>
   assert.equal(legacyUserIdForm("CO.12345"), null)
   assert.equal(legacyUserIdForm("+573001112233"), null)
   assert.deepEqual(whatsappAddressVariants(HIDDEN_ID), [HIDDEN_ID, LEGACY])
-  // A Colombian mobile: with "+", without it, and its 10 digits alone.
+  // A Colombian mobile: with "+", without it, its 10 digits alone, and those
+  // 10 digits with "+" (what normalizePhone leaves of "+300 …").
   assert.deepEqual(whatsappAddressVariants("573001112233"), [
+    "+573001112233",
+    "573001112233",
+    "3001112233",
+    "+3001112233",
+  ])
+  assert.deepEqual(whatsappAddressVariants("+300 111 2233"), [
+    "+3001112233",
     "+573001112233",
     "573001112233",
     "3001112233",
@@ -83,8 +92,59 @@ test("the lookup covers every stored form the unique index counts as the same ad
   }
   // Stored forms of one Colombian number, all found from the inbound form.
   const variants = whatsappAddressVariants("+573001112233")
-  for (const stored of ["+573001112233", "573001112233", "3001112233"]) {
+  for (const stored of ["+573001112233", "573001112233", "3001112233", "+3001112233"]) {
     assert.ok(variants.includes(stored), stored)
+  }
+})
+
+test("every form normalizePhone can store with the index's key is in the lookup", () => {
+  // However the number was typed (a CRM form, the web form, Lead Ads), what
+  // normalizePhone stores must be found from the inbound "+57…" form, and
+  // the other way round: the index refuses a second contact for any of them.
+  const typed = [
+    "+57 300 111 2233",
+    "57 300 111 2233",
+    "300 111 2233",
+    "+300 111 2233",
+    "(300) 111-2233",
+    "+573001112233",
+  ]
+  const stored = typed.map(normalizePhone)
+  for (const form of stored) {
+    assert.equal(whatsappKey(form), "573001112233", form)
+    assert.ok(whatsappAddressVariants("+573001112233").includes(form), `inbound → ${form}`)
+    assert.ok(whatsappAddressVariants(form).includes("+573001112233"), `${form} → inbound`)
+  }
+})
+
+test("a contact typed as '+' and its 10 digits is found from the inbound form", async () => {
+  const contacts: Row[] = [
+    { id: "c-typed", whatsapp_phone: "+3001112233", phone: "+3001112233", first_name: "Rosa", updated_at: "1" },
+  ]
+  const supabase = fakeSupabase({ crm_contacts: contacts })
+  assert.equal(await findWhatsAppContact(supabase, "+573001112233"), "c-typed")
+  assert.equal(contacts[0].whatsapp_phone, "+3001112233") // a phone is never rewritten
+})
+
+test("by key: a phone stored in any written form is found; ids and other numbers are not", async () => {
+  const contacts: Row[] = [
+    { id: "c-spaced", whatsapp_phone: "300 111 2233", updated_at: "2026-12-01T00:00:00Z" },
+    // Same last four digits, another number.
+    { id: "c-other", whatsapp_phone: "+573009992233", updated_at: "2026-12-02T00:00:00Z" },
+    { id: "c-hidden", whatsapp_phone: "CO.3312345678902233", updated_at: "2026-12-03T00:00:00Z" },
+  ]
+  const supabase = fakeSupabase({ crm_contacts: contacts })
+  const warn = console.warn
+  console.warn = () => {}
+  try {
+    // The usual lookup misses the spaced form; the key finds it.
+    assert.equal(await findWhatsAppContact(supabase, "+573001112233"), null)
+    assert.equal(await findWhatsAppContactByKey(supabase, "+573001112233"), "c-spaced")
+    assert.equal(await findWhatsAppContactByKey(supabase, "+573005552233"), null)
+    // Never for a hidden-number id: compared exactly, never by its digits.
+    assert.equal(await findWhatsAppContactByKey(supabase, HIDDEN_ID), null)
+  } finally {
+    console.warn = warn
   }
 })
 
@@ -180,10 +240,13 @@ test("an upgrade keeps a name someone already gave the contact", async () => {
   assert.equal(contacts[0].whatsapp_phone, HIDDEN_ID)
 })
 
-// With the unique index two legacy rows of one customer can no longer exist,
-// but an old-form row next to one under the real id (made before the merge)
-// still can: the upgrade collides with it and must not break the lookup.
-test("an old-form row next to the real id's contact: the upgrade collides, both are still found", async () => {
+// A state the real database cannot reach: the old form and the real id share
+// one key, so with the unique index the two rows never exist side by side
+// (migration 009 merges them before creating it), and without the index the
+// upgrade does not collide. The fake lets the test seed both rows anyway, to
+// pin down the defensive branch: should the upgrade ever be refused, the
+// lookup must not break and must not lose either row.
+test("(impossible with the index) old-form row next to the real id's: the upgrade collides, both are still found", async () => {
   const contacts: Row[] = [
     { id: "c-old", whatsapp_phone: LEGACY, phone: LEGACY, first_name: LEGACY, updated_at: "2026-12-12T17:57:57Z" },
     { id: "c-real", whatsapp_phone: HIDDEN_ID, phone: null, first_name: "Cliente", updated_at: "2026-12-12T14:18:32Z" },

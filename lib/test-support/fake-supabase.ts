@@ -2,8 +2,8 @@
 // In-memory stand-in for the Supabase client, for tests only.
 //
 // Covers the query-builder calls the bot's reply path uses (select / insert /
-// update with eq, neq, in, is, not, gte, lte, gt, lt, or, order, limit,
-// single, maybeSingle), so a test can run the real functions against a small
+// update with eq, neq, in, is, like, ilike, not, gte, lte, gt, lt, or, order,
+// limit, single, maybeSingle), so a test can run the real functions against a small
 // table set and then look at what they wrote. Not a database: no joins, no
 // RPC, and `or` understands only flat "col.op.value" lists.
 //
@@ -111,6 +111,15 @@ function literal(raw: string): unknown {
   return raw
 }
 
+/** SQL LIKE pattern ("%" any run, "_" one character) as a regular expression. */
+function likePattern(pattern: string, ignoreCase: boolean): RegExp {
+  const body = pattern
+    .split("")
+    .map((ch) => (ch === "%" ? ".*" : ch === "_" ? "." : ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+    .join("")
+  return new RegExp(`^${body}$`, ignoreCase ? "is" : "s")
+}
+
 function test(op: string, a: unknown, b: unknown): boolean {
   switch (op) {
     case "eq":
@@ -129,6 +138,9 @@ function test(op: string, a: unknown, b: unknown): boolean {
       return a != null && compare(a, b) <= 0
     case "in":
       return Array.isArray(b) && b.some((v) => equal(a, v))
+    case "like":
+    case "ilike":
+      return a != null && likePattern(String(b), op === "ilike").test(String(a))
     default:
       throw new Error(`fake-supabase: operator ${op} not supported`)
   }
@@ -179,6 +191,12 @@ class FakeQuery implements PromiseLike<Result> {
   }
   is(column: string, value: unknown) {
     return this.where(column, "is", value)
+  }
+  like(column: string, pattern: string) {
+    return this.where(column, "like", pattern)
+  }
+  ilike(column: string, pattern: string) {
+    return this.where(column, "ilike", pattern)
   }
   gt(column: string, value: unknown) {
     return this.where(column, "gt", value)

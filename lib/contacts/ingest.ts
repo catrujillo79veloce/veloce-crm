@@ -21,12 +21,14 @@ import type { createAdminClient } from "@/lib/supabase/admin"
 import type { MessageReferral } from "@/lib/integrations/whatsapp"
 import {
   isForeignKeyViolation,
+  isPlaceholderName,
   isUniqueViolation,
   violatedConstraint,
   type DbError,
 } from "@/lib/contacts/identity"
 import {
   findWhatsAppContact,
+  findWhatsAppContactByKey,
   newWhatsAppContact,
   whatsappAddressVariants,
 } from "@/lib/whatsapp/contact-address"
@@ -52,6 +54,11 @@ export type ContactResolution<T> =
 export async function findOrCreateContact<T extends { id: string }>(opts: {
   find: () => Promise<T | null>
   create: () => PromiseLike<{ data: { id: string } | null; error: DbError | null }>
+  /**
+   * The lookup after a collision, when it can search wider than `find`
+   * (e.g. a phone stored in a form `find` does not try). Default: `find`.
+   */
+  refind?: () => Promise<T | null>
   /** Log prefix: "WhatsApp", "Instagram"… */
   label: string
 }): Promise<ContactResolution<T>> {
@@ -62,7 +69,7 @@ export async function findOrCreateContact<T extends { id: string }>(opts: {
   if (!error && data) return { ok: true, id: data.id, existing: null, raced: false }
 
   if (isUniqueViolation(error)) {
-    const winner = await opts.find()
+    const winner = await (opts.refind ?? opts.find)()
     if (winner) {
       console.log(`[${opts.label}] Contact race resolved: ${winner.id}`)
       return { ok: true, id: winner.id, existing: winner, raced: true }
@@ -123,11 +130,28 @@ export function whatsappAdAttribution(
 }
 
 /**
+ * The contact of this WhatsApp address as it is looked up again: by its
+ * usual forms, then (phones only) by its key, however the phone was stored.
+ * For a contact that a collision or a merge says must exist.
+ */
+export async function refindWhatsAppContact(
+  supabase: AdminClient,
+  address: string
+): Promise<string | null> {
+  return (
+    (await findWhatsAppContact(supabase, address)) ??
+    (await findWhatsAppContactByKey(supabase, address))
+  )
+}
+
+/**
  * The contact a WhatsApp message belongs to, created when the customer is
  * new. An existing one (found, or found after a race) gets its updated_at
  * touched and, when the message came from an ad and the contact has no
- * source_detail yet, the ad's attribution: the message carrying the ad can
- * be the one that loses the race.
+ * attribution yet (neither source_detail nor utm_source), the ad's: the
+ * message carrying the ad can be the one that loses the race. A contact
+ * that came from somewhere else first (a web form with its own utm_source)
+ * keeps that, as on Instagram and Messenger; the ad stays on the message.
  */
 export async function findOrCreateWhatsAppContact(
   supabase: AdminClient,
@@ -138,6 +162,10 @@ export async function findOrCreateWhatsAppContact(
     label: "WhatsApp",
     find: async () => {
       const id = await findWhatsAppContact(supabase, opts.address)
+      return id ? { id } : null
+    },
+    refind: async () => {
+      const id = await refindWhatsAppContact(supabase, opts.address)
       return id ? { id } : null
     },
     create: async () =>
@@ -167,6 +195,7 @@ export async function findOrCreateWhatsAppContact(
         .update(attribution)
         .eq("id", resolved.id)
         .is("source_detail", null)
+        .is("utm_source", null)
     }
   }
   return resolved
@@ -203,9 +232,13 @@ export async function findContactBySocialId(
 
 export interface LeadContact {
   id: string
+  first_name: string | null
+  last_name: string | null
   email: string | null
   assigned_to: string | null
 }
+
+const LEAD_CONTACT_COLUMNS = "id, first_name, last_name, email, assigned_to"
 
 /**
  * The contact a form submission belongs to: by its phone under every stored
@@ -219,7 +252,7 @@ export async function findLeadContact(
   if (variants.length > 0) {
     const { data, error } = await supabase
       .from("crm_contacts")
-      .select("id, email, assigned_to")
+      .select(LEAD_CONTACT_COLUMNS)
       .in("whatsapp_phone", variants)
       .order("updated_at", { ascending: false })
       .limit(1)
@@ -229,7 +262,7 @@ export async function findLeadContact(
   if (opts.email) {
     const { data, error } = await supabase
       .from("crm_contacts")
-      .select("id, email, assigned_to")
+      .select(LEAD_CONTACT_COLUMNS)
       .eq("email", opts.email)
       .order("created_at", { ascending: true })
       .limit(1)
@@ -239,14 +272,35 @@ export async function findLeadContact(
   return null
 }
 
+/** findLeadContact, then (with a phone) the contact with the phone's key. */
+async function refindLeadContact(
+  supabase: AdminClient,
+  opts: { phone?: string | null; email?: string | null }
+): Promise<LeadContact | null> {
+  const found = await findLeadContact(supabase, opts)
+  if (found || !opts.phone) return found
+  const id = await findWhatsAppContactByKey(supabase, opts.phone)
+  if (!id) return null
+  const { data } = await supabase
+    .from("crm_contacts")
+    .select(LEAD_CONTACT_COLUMNS)
+    .eq("id", id)
+    .limit(1)
+  return ((data ?? [])[0] as LeadContact | undefined) ?? null
+}
+
 /**
  * The contact for a form submission: the existing one when the customer is
  * already known, a new one (`insert`) otherwise.
  *
  * An existing contact is never overwritten. The web form needs no login:
- * anyone can type a customer's phone into it, so it must not rename them or
- * change their source or attribution. It only fills the email when the
- * contact has none. The caller adds the lead and the interaction.
+ * anyone can type a customer's phone into it, so it must not rename them,
+ * change their source or attribution, or give them an email: what the
+ * person typed stays on the form's interaction (the caller saves it).
+ * Lead Ads is not public (Meta sends it, from the person's own account), so
+ * it may fill what the contact lacks: an empty email (`fillEmptyEmail`) and
+ * a name the system made up (`realName`). The caller adds the lead and the
+ * interaction.
  */
 export async function findOrCreateLeadContact(
   supabase: AdminClient,
@@ -257,20 +311,45 @@ export async function findOrCreateLeadContact(
     email?: string | null
     insert: Row
     label: string
+    /** Lead Ads only: give an existing contact without email this one. */
+    fillEmptyEmail?: boolean
+    /** Lead Ads only: replace a made-up name (isPlaceholderName) with this. */
+    realName?: { first_name: string; last_name: string } | null
   }
 ): Promise<ContactResolution<LeadContact>> {
   const resolved = await findOrCreateContact<LeadContact>({
     label: opts.label,
     find: () => findLeadContact(supabase, opts),
+    refind: () => refindLeadContact(supabase, opts),
     create: async () =>
       await supabase.from("crm_contacts").insert(opts.insert).select("id").single(),
   })
-  if (resolved.ok && resolved.existing && opts.email && !resolved.existing.email) {
+  if (!resolved.ok || !resolved.existing) return resolved
+  const existing = resolved.existing
+
+  if (opts.fillEmptyEmail && opts.email && !existing.email) {
     await supabase
       .from("crm_contacts")
       .update({ email: opts.email })
       .eq("id", resolved.id)
       .is("email", null)
+  }
+
+  const name = opts.realName
+  if (
+    name &&
+    !isPlaceholderName(name.first_name, name.last_name) &&
+    isPlaceholderName(existing.first_name, existing.last_name)
+  ) {
+    // Only while the made-up name is still there: a name someone typed in
+    // the CRM meanwhile wins.
+    const update = supabase
+      .from("crm_contacts")
+      .update({ first_name: name.first_name, last_name: name.last_name })
+      .eq("id", resolved.id)
+    await (existing.first_name === null
+      ? update.is("first_name", null)
+      : update.eq("first_name", existing.first_name))
   }
   return resolved
 }

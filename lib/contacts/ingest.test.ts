@@ -18,6 +18,7 @@ import {
   findOrCreateContact,
   findOrCreateLeadContact,
   findOrCreateWhatsAppContact,
+  refindWhatsAppContact,
   saveInboundInteraction,
   type InboundSave,
 } from "@/lib/contacts/ingest"
@@ -51,15 +52,16 @@ async function quietly<T>(fn: () => Promise<T>): Promise<{ result: T; logs: stri
 /** What process-inbound does with one WhatsApp message, up to saving it. */
 async function receiveWhatsApp(
   db: FakeSupabase,
-  message: { id: string; body: string; referral?: MessageReferral; senderName?: string }
-): Promise<{ raced: boolean | null; saved: InboundSave | null }> {
+  message: { id: string; body: string; referral?: MessageReferral; senderName?: string },
+  address = PHONE
+): Promise<{ raced: boolean | null; saved: InboundSave | null; lost?: boolean }> {
   const supabase = db.client
   const resolved = await findOrCreateWhatsAppContact(supabase, {
-    address: PHONE,
+    address,
     senderName: message.senderName,
     referral: message.referral,
   })
-  if (!resolved.ok) return { raced: null, saved: null }
+  if (!resolved.ok) return { raced: null, saved: null, lost: true }
   const saved = await saveInboundInteraction(
     supabase,
     {
@@ -70,7 +72,7 @@ async function receiveWhatsApp(
       channel_message_id: message.id,
       occurred_at: "2026-12-13T15:00:00Z",
     },
-    { label: "WhatsApp", refindContact: () => findWhatsAppContact(supabase, PHONE) }
+    { label: "WhatsApp", refindContact: () => refindWhatsAppContact(supabase, address) }
   )
   return { raced: resolved.raced, saved }
 }
@@ -140,6 +142,72 @@ test("a known customer arriving from an ad gets it recorded, unless an earlier o
   )
   assert.equal(contact.source_detail, "Pauta: Bici de ruta")
   assert.equal(db.table("crm_contacts").length, 1)
+})
+
+test("a contact that came from the web form keeps its attribution when it arrives from an ad", async () => {
+  // utm_* filled by the form, no source_detail: the ad must not mix in.
+  const fromForm = {
+    id: "c-web",
+    whatsapp_phone: PHONE,
+    source: "website_form",
+    source_detail: null,
+    utm_source: "google",
+    utm_medium: "cpc",
+    utm_campaign: "ruta",
+    updated_at: "2026-12-01T00:00:00Z",
+  }
+  const db = fake({ crm_contacts: [fromForm] })
+  await quietly(() => receiveWhatsApp(db, { id: "wamid.web-ad", body: "Info", referral: AD }))
+  const [contact] = db.table("crm_contacts")
+  assert.equal(contact.source_detail, null)
+  assert.equal(contact.utm_source, "google")
+  assert.equal(contact.utm_medium, "cpc")
+  // The message is saved; process-inbound keeps the ad in its channel_metadata.
+  assert.equal(db.table("crm_interactions").length, 1)
+})
+
+// --- A phone stored in another form than the inbound one ----------------------
+
+test("a contact typed as '+300…' gets the customer's WhatsApp messages, none lost", async () => {
+  // normalizePhone keeps "+300 000 0101" as "+3000000101"; the index gives it
+  // the key of "+573000000101", the form WhatsApp sends.
+  const typed = normalizePhone("+300 000 0101")
+  const db = fake({ crm_contacts: [{ id: "c-typed", whatsapp_phone: typed, updated_at: "1" }] })
+  const { result, errors } = await quietly(() =>
+    receiveWhatsApp(db, { id: "wamid.typed-1", body: "Hola" })
+  )
+  assert.deepEqual(result.saved, { status: "saved", contactId: "c-typed" })
+  assert.equal(db.table("crm_contacts").length, 1)
+  assert.deepEqual(errors, [])
+})
+
+test("a phone stored in a form no lookup tries: the collision finds it by key", async () => {
+  // Written by hand with spaces (not through normalizePhone): the usual
+  // lookup misses it, the insert is refused (same key), and the key finds it.
+  const db = fake({ crm_contacts: [{ id: "c-spaced", whatsapp_phone: "300 000 0101", updated_at: "1" }] })
+  const { result, errors } = await quietly(() =>
+    receiveWhatsApp(db, { id: "wamid.spaced-1", body: "Hola" })
+  )
+  assert.equal(result.lost, undefined)
+  assert.equal(result.raced, true)
+  assert.deepEqual(result.saved, { status: "saved", contactId: "c-spaced" })
+  assert.equal(db.table("crm_contacts").length, 1)
+  assert.deepEqual(errors, [])
+})
+
+test("a form typed as '+300…' for a customer already on WhatsApp reuses the contact", async () => {
+  const db = fake({ crm_contacts: [{ id: "c-wa", whatsapp_phone: PHONE, updated_at: "1" }] })
+  const { result, errors } = await quietly(() =>
+    findOrCreateLeadContact(db.client, {
+      phone: normalizePhone("+300 000 0101"),
+      email: null,
+      insert: { first_name: "Ana", whatsapp_phone: normalizePhone("+300 000 0101") },
+      label: "LeadForm",
+    })
+  )
+  assert.equal(result.ok && result.id, "c-wa")
+  assert.equal(db.table("crm_contacts").length, 1)
+  assert.deepEqual(errors, [])
 })
 
 // --- The 23505 re-read -------------------------------------------------------
@@ -265,6 +333,32 @@ test("the retry is tried once, and never on the same contact again", async () =>
   assert.equal(lookups, 1)
 })
 
+test("merged away, and the retry finds the message already saved by another run: a duplicate", async () => {
+  // Run A finds the contact, a merge deletes it, and meanwhile run B (a
+  // second delivery of the same message) saved it on the keeper. A's retry
+  // on the keeper hits the unique channel_message_id: not a loss.
+  const db = fake(
+    { crm_contacts: [{ id: "c-keep", whatsapp_phone: PHONE, updated_at: "1" }] },
+    { contactForeignKey: true }
+  )
+  const { result, errors } = await quietly(() =>
+    saveInboundInteraction(
+      db.client,
+      { contact_id: "c-dup", type: "whatsapp_message", direction: "inbound", channel_message_id: "wamid.both" },
+      {
+        label: "WhatsApp",
+        refindContact: async () => {
+          db.table("crm_interactions").push({ id: "i-b", contact_id: "c-keep", channel_message_id: "wamid.both" })
+          return "c-keep"
+        },
+      }
+    )
+  )
+  assert.deepEqual(result, { status: "duplicate" })
+  assert.equal(db.table("crm_interactions").length, 1)
+  assert.deepEqual(errors, [])
+})
+
 test("a message already saved is a duplicate, not a loss", async () => {
   const db = fake({ crm_interactions: [{ id: "i-1", contact_id: "c-1", channel_message_id: "wamid.twice" }] })
   const result = await saveInboundInteraction(
@@ -325,31 +419,76 @@ test("with copies made before the index, every message lands on the oldest", asy
 
 // --- Lead forms ------------------------------------------------------------------
 
-test("a form from a customer already on WhatsApp reuses the contact and changes nothing of it", async () => {
-  const existing = {
-    id: "c-wa",
-    first_name: "Ana",
-    last_name: "Ruiz",
-    whatsapp_phone: PHONE,
-    phone: PHONE,
-    email: null,
-    source: "whatsapp",
-    utm_source: "meta_ctwa",
-    assigned_to: null,
-    updated_at: "2026-12-01T00:00:00Z",
-  }
-  const db = fake({ crm_contacts: [existing] })
+const KNOWN_ON_WHATSAPP = {
+  id: "c-wa",
+  first_name: "Ana",
+  last_name: "Ruiz",
+  whatsapp_phone: PHONE,
+  phone: PHONE,
+  email: null,
+  source: "whatsapp",
+  utm_source: "meta_ctwa",
+  assigned_to: null,
+  updated_at: "2026-12-01T00:00:00Z",
+}
+
+test("the public web form reuses a known customer's contact and changes nothing, not even an empty email", async () => {
+  const db = fake({ crm_contacts: [KNOWN_ON_WHATSAPP] })
   const result = await findOrCreateLeadContact(db.client, {
     // Typed in the form the local way.
     phone: normalizePhone("300 000 0101"),
-    email: "ana@example.com",
+    email: "someone@example.com",
     insert: { first_name: "Otro Nombre", source: "website_form", utm_source: "google", whatsapp_phone: PHONE },
     label: "LeadForm",
   })
   assert.equal(result.ok && result.id, "c-wa")
   assert.equal(db.table("crm_contacts").length, 1)
-  // Only the empty email was filled in.
-  assert.deepEqual(db.table("crm_contacts")[0], { ...existing, email: "ana@example.com" })
+  // Anyone can type a customer's phone there: their contact stays as it was.
+  assert.deepEqual(db.table("crm_contacts")[0], KNOWN_ON_WHATSAPP)
+})
+
+test("Lead Ads fills a known customer's empty email, and nothing else", async () => {
+  const db = fake({ crm_contacts: [KNOWN_ON_WHATSAPP] })
+  await findOrCreateLeadContact(db.client, {
+    phone: PHONE,
+    email: "ana@example.com",
+    insert: { first_name: "Otro", whatsapp_phone: PHONE },
+    label: "Facebook",
+    fillEmptyEmail: true,
+    realName: { first_name: "Otro", last_name: "Nombre" },
+  })
+  // A real name ("Ana Ruiz") is never replaced.
+  assert.deepEqual(db.table("crm_contacts")[0], { ...KNOWN_ON_WHATSAPP, email: "ana@example.com" })
+})
+
+test("Lead Ads gives its real name to a contact whose name was made up", async () => {
+  const db = fake({
+    crm_contacts: [
+      { id: "c-num", whatsapp_phone: PHONE, first_name: PHONE, last_name: "", updated_at: "2" },
+      { id: "c-ig", instagram_id: IG_SENDER, first_name: "Instagram", last_name: "User 000101", email: "x@example.com", updated_at: "1" },
+    ],
+  })
+  await findOrCreateLeadContact(db.client, {
+    phone: PHONE,
+    email: null,
+    insert: {},
+    label: "Facebook",
+    fillEmptyEmail: true,
+    realName: { first_name: "Ana", last_name: "Ruiz" },
+  })
+  const [byPhone] = db.table("crm_contacts")
+  assert.equal(byPhone.first_name, "Ana")
+  assert.equal(byPhone.last_name, "Ruiz")
+
+  // A made-up name never replaces another made-up name.
+  await findOrCreateLeadContact(db.client, {
+    phone: null,
+    email: "x@example.com",
+    insert: {},
+    label: "Facebook",
+    realName: { first_name: "Facebook", last_name: "" },
+  })
+  assert.equal(db.table("crm_contacts")[1].first_name, "Instagram")
 })
 
 test("a form never replaces an email the contact already has", async () => {
@@ -360,7 +499,8 @@ test("a form never replaces an email the contact already has", async () => {
     phone: PHONE,
     email: "someone-else@example.com",
     insert: { whatsapp_phone: PHONE },
-    label: "LeadForm",
+    label: "Facebook",
+    fillEmptyEmail: true,
   })
   assert.equal(db.table("crm_contacts")[0].email, "real@example.com")
 })

@@ -13,12 +13,14 @@
 //
 // The database keeps one contact per address: a unique index on
 // crm_whatsapp_key(whatsapp_phone) (whatsappKey in lib/contacts/identity).
-// The lookup here searches every stored form that index treats as the same
-// address, so a contact the index refuses to repeat is always found.
+// The lookup here searches every form normalizePhone can store that the
+// index treats as the same address, so a contact the index refuses to repeat
+// is found. A form written some other way (not through normalizePhone) is
+// still found after a collision by findWhatsAppContactByKey.
 // ---------------------------------------------------------------------------
 
 import type { createAdminClient } from "@/lib/supabase/admin"
-import { isUniqueViolation } from "@/lib/contacts/identity"
+import { isUniqueViolation, whatsappKey } from "@/lib/contacts/identity"
 import { isWhatsAppUserId, normalizePhone } from "@/lib/utils"
 
 type AdminClient = ReturnType<typeof createAdminClient>
@@ -49,11 +51,14 @@ export function legacyUserIdForm(address: string): string | null {
 }
 
 /**
- * Every stored form that means this address (normalized first). A phone
- * outside Colombia is stored without "+" when it comes in ("52…") but the
- * shop's echoes name it with "+" ("+52…"): both forms are the same number.
- * A Colombian mobile can also sit there as its 10 digits alone (a manual or
- * older entry); the unique index counts that as the same number too.
+ * Every stored form that means this address (normalized first): the forms
+ * that share its key in the unique index (whatsappKey), with "+" and
+ * without. A phone outside Colombia is stored without "+" when it comes in
+ * ("52…") but the shop's echoes name it with "+" ("+52…"). A Colombian
+ * mobile can sit there as "+57…", "57…", its 10 digits alone (a manual or
+ * older entry) or "+" and those 10 digits ("+300 …" typed in a form keeps
+ * its "+" through normalizePhone): the index counts all of them as one
+ * number, so the lookup must find any of them.
  */
 export function whatsappAddressVariants(address: string): string[] {
   const normalized = normalizePhone(address)
@@ -62,10 +67,14 @@ export function whatsappAddressVariants(address: string): string[] {
     const legacy = legacyUserIdForm(normalized)
     return legacy ? [normalized, legacy] : [normalized]
   }
-  const other = normalized.startsWith("+") ? normalized.slice(1) : "+" + normalized
-  if (other.length <= 1) return [normalized]
-  const local = /^\+573\d{9}$/.test(normalized) ? normalized.slice(3) : null
-  return local ? [normalized, other, local] : [normalized, other]
+  const key = whatsappKey(normalized)
+  if (!key) return [normalized]
+  const forms = [normalized, "+" + key, key]
+  if (/^573\d{9}$/.test(key)) {
+    const local = key.slice(2)
+    forms.push(local, "+" + local)
+  }
+  return Array.from(new Set(forms))
 }
 
 /** Identity fields of a contact created from a WhatsApp message. */
@@ -137,6 +146,49 @@ export async function findWhatsAppContact(
   return (await findWhatsAppContacts(supabase, address))[0] ?? null
 }
 
+/**
+ * The contact whose stored phone has the same key as this one in the unique
+ * index, however it was written ("300 000 0101", "+57-300…"), or null. For
+ * the moment the index refuses a new contact and the usual lookup
+ * (whatsappAddressVariants) still finds nothing: without it that customer's
+ * messages would be refused, and lost, every time.
+ *
+ * Phones only. A hidden-number id is compared exactly (its variants cover
+ * the one old form it had); its key never needs a fuzzy search.
+ */
+export async function findWhatsAppContactByKey(
+  supabase: AdminClient,
+  address: string
+): Promise<string | null> {
+  const normalized = normalizePhone(address)
+  if (!normalized || isWhatsAppUserId(normalized)) return null
+  const key = whatsappKey(normalized)
+  if (!key || key.length < 4) return null
+  // Candidates: every stored phone that contains the last four digits in a
+  // row (a handful of rows); the key decides which of them is this number.
+  const { data, error } = await supabase
+    .from("crm_contacts")
+    .select("id, whatsapp_phone")
+    .like("whatsapp_phone", `%${key.slice(-4)}%`)
+    .order("updated_at", { ascending: false })
+    .limit(500)
+  if (error) {
+    console.error("[WhatsApp] Contact lookup by key failed:", error)
+    return null
+  }
+  const rows = (data ?? []) as { id: string; whatsapp_phone: string | null }[]
+  const match = rows.find(
+    (row) => !isWhatsAppUserId(row.whatsapp_phone ?? "") && whatsappKey(row.whatsapp_phone) === key
+  )
+  if (match) {
+    console.warn(
+      "[WhatsApp] Contact found only by its key (stored in another form):",
+      match.id
+    )
+  }
+  return match?.id ?? null
+}
+
 async function upgradeLegacyContact(
   supabase: AdminClient,
   row: AddressRow,
@@ -148,9 +200,11 @@ async function upgradeLegacyContact(
   if (row.first_name === legacy) Object.assign(changes, hiddenNumberName(address))
   const { error } = await supabase.from("crm_contacts").update(changes).eq("id", row.id)
   if (isUniqueViolation(error)) {
-    // A contact under the real id already exists (the unique index refuses a
-    // second one): this row stays in the old form until the two are merged.
-    // Both are still returned, so nothing of this customer is lost meanwhile.
+    // Defensive only. The old form and the real id share one key, so with
+    // the unique index a row under each cannot exist side by side (migration
+    // 009 merges them before creating it), and without the index there is
+    // no 23505. Should it happen anyway, this row stays in the old form until
+    // the two are merged, and both are still returned: nothing is lost.
     console.warn("[WhatsApp] Hidden-number contact not upgraded, the real id has its own contact:", row.id)
   } else if (error) {
     console.error("[WhatsApp] Could not upgrade a hidden-number contact:", error)

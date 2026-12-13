@@ -132,8 +132,10 @@ export async function POST(request: NextRequest) {
 
     // A customer already in the CRM (same phone, or same email when there is
     // no phone) gets the lead on their contact. This form needs no login, so
-    // that contact's data is never overwritten: anyone could type a
-    // customer's phone here. A double click lands on one contact too.
+    // that contact's data is never overwritten or filled in, not even an
+    // empty email: anyone could type a customer's phone here. What was typed
+    // stays on the form's interaction below. A double click lands on one
+    // contact too.
     const resolved = await findOrCreateLeadContact(supabase, {
       phone,
       email,
@@ -192,6 +194,14 @@ export async function POST(request: NextRequest) {
     }
 
     // --- Create interaction ---
+    // What the person typed, whole. On a contact that already existed it is
+    // not copied to the contact (see above), so it is shown here: the name,
+    // email or phone may not be the contact's.
+    const submittedName = `${data.first_name.trim()} ${(data.last_name ?? "").trim()}`.trim()
+    const submitted = { name: submittedName, email, phone }
+    const submittedLine = resolved.existing
+      ? `Datos del formulario: ${[submittedName, email, phone].filter(Boolean).join(" · ")}`
+      : ""
     const { error: interactionError } = await supabase
       .from("crm_interactions")
       .insert({
@@ -202,6 +212,7 @@ export async function POST(request: NextRequest) {
         body: [
           data.message ? `Mensaje: ${data.message}` : "",
           interestsText ? `Intereses: ${interestsText}` : "",
+          submittedLine,
         ]
           .filter(Boolean)
           .join("\n"),
@@ -211,6 +222,7 @@ export async function POST(request: NextRequest) {
           utm_medium: data.utm_medium || null,
           utm_campaign: data.utm_campaign || null,
           ip_address: ip,
+          submitted,
         },
         occurred_at: new Date().toISOString(),
       })

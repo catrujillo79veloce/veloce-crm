@@ -53,6 +53,29 @@ export function whatsappKey(address: string | null | undefined): string | null {
   return digits
 }
 
+/**
+ * A name the system made up because the real one never came: "Instagram" +
+ * "User 123456", "Facebook" + "User 123456", "Cliente" + "oculto …1234",
+ * "Usuario …", a first name that is only a phone or digits, an empty first
+ * name, or one of those words alone. TypeScript twin of the SQL function
+ * crm_is_placeholder_name (migration 008), which the merge uses to keep the
+ * real name of two copies; here it decides whether the name a Lead Ads form
+ * brings may replace the contact's.
+ */
+export function isPlaceholderName(
+  first: string | null | undefined,
+  last: string | null | undefined
+): boolean {
+  const f = (first ?? "").trim()
+  if (f === "") return true
+  if (/^\+?\d{6,}$/.test(f)) return true
+  const full = `${f} ${(last ?? "").trim()}`.trim()
+  return (
+    /^((instagram|facebook) user|cliente oculto|usuario)( |$)/i.test(full) ||
+    /^(instagram|facebook|cliente|usuario)$/i.test(full)
+  )
+}
+
 function errorCode(err: unknown): string | null {
   if (!err || typeof err !== "object") return null
   const code = (err as DbError).code
@@ -97,8 +120,23 @@ export function violatedContactIdentifier(err: unknown): ContactIdentifier | nul
   return entry ? (entry[0] as ContactIdentifier) : null
 }
 
-/** "23505: duplicate key value violates …", for logs and alerts. */
+/** "23505: duplicate key value violates …", for logs (never for alerts). */
 export function describeDbError(err: DbError | null | undefined): string {
   if (!err) return "sin detalle"
   return `${err.code || "sin código"}: ${err.message || "sin mensaje"}`
+}
+
+/**
+ * What a database refusal means, in words for the shop's alerts. The raw
+ * Postgres text (describeDbError) stays in the logs.
+ */
+export function dbErrorSummary(err: DbError | null | undefined): string {
+  const code = err?.code ?? ""
+  if (code === "23505") return "chocó con un contacto que ya existe y no se pudo encontrar"
+  if (code === "23503") return "su contacto se fusionó o se borró mientras llegaba"
+  if (code === "42501") return "la base de datos negó el permiso"
+  if (code === "" || code.startsWith("PGRST")) {
+    return "la base de datos no respondió o no confirmó el guardado"
+  }
+  return "la base de datos rechazó el guardado"
 }

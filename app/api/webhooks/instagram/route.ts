@@ -33,6 +33,7 @@ import {
   findOrCreateContact,
   saveInboundInteraction,
 } from "@/lib/contacts/ingest"
+import { sendLostMessageAlert, type LostMessage } from "@/lib/contacts/loss-alert"
 
 // Allow up to 60s for AI response generation + Instagram send
 export const maxDuration = 60
@@ -164,21 +165,32 @@ async function processInstagramMessages(body: any) {
             .single(),
       })
 
+      // A message that cannot be saved is gone (the webhook answers 200):
+      // the alert says which customer and what they wrote.
+      const reportLoss = (stage: LostMessage["stage"], error: LostMessage["error"]) =>
+        background.push(
+          sendLostMessageAlert({
+            channel: "instagram",
+            stage,
+            customerId: msg.senderId,
+            text: msg.message,
+            mediaKind: msg.media?.kind,
+            error,
+          })
+        )
+
       if (!resolved.ok) {
         console.error(
           "[Instagram] MESSAGE LOST — contact could not be saved:",
           describeDbError(resolved.error)
         )
-        background.push(
-          alertAdminSystemFailure(
-            "Mensaje perdido al guardar",
-            `No se pudo guardar el contacto de un DM de Instagram (${describeDbError(resolved.error)}). Revísalo manualmente en Instagram.`
-          ).catch((e) => console.error("[Instagram] Loss alert failed:", e))
-        )
+        reportLoss("contact", resolved.error)
         continue
       }
 
-      let contactId = resolved.id
+      // The contact found or created. The message may still end up on
+      // another one (see the save below): after saving, `contactId` is that.
+      const foundContactId = resolved.id
       if (resolved.existing) {
         const contactUpdate: Record<string, unknown> = {
           updated_at: new Date().toISOString(),
@@ -191,9 +203,9 @@ async function processInstagramMessages(body: any) {
         await supabase
           .from("crm_contacts")
           .update(contactUpdate)
-          .eq("id", contactId)
+          .eq("id", foundContactId)
       } else {
-        console.log("[Instagram] New contact created:", contactId)
+        console.log("[Instagram] New contact created:", foundContactId)
       }
 
       // --- Media: download from Meta → store → transcribe/caption ---
@@ -208,7 +220,7 @@ async function processInstagramMessages(body: any) {
           const stored = await downloadAndStore({
             supabase,
             metaUrl: msg.media.url,
-            contactId,
+            contactId: foundContactId,
             kind: msg.media.kind,
             mime: msg.media.mime,
           })
@@ -242,7 +254,7 @@ async function processInstagramMessages(body: any) {
       const saved = await saveInboundInteraction(
         supabase,
         {
-          contact_id: contactId,
+          contact_id: foundContactId,
           type: "instagram_message",
           direction: "inbound",
           subject: null,
@@ -275,15 +287,13 @@ async function processInstagramMessages(body: any) {
       }
       if (saved.status === "lost") {
         console.error("[Instagram] MESSAGE LOST — insert failed:", describeDbError(saved.error))
-        background.push(
-          alertAdminSystemFailure(
-            "Mensaje perdido al guardar",
-            `No se pudo guardar un DM de Instagram (${describeDbError(saved.error)}). Revísalo manualmente en Instagram.`
-          ).catch((e) => console.error("[Instagram] Loss alert failed:", e))
-        )
+        reportLoss("message", saved.error)
         continue
       }
-      contactId = saved.contactId
+      // The contact the message was saved on: the one found above, or the
+      // one that kept the Instagram id if a merge deleted it meanwhile.
+      // Everything below (alerts, tags, the bot's checks) works on this one.
+      const contactId = saved.contactId
 
       console.log("[Instagram] Inbound saved for:", contactId)
 

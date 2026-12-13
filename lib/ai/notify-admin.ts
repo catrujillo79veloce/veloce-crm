@@ -155,24 +155,51 @@ ${customerContactLines(params.customerPhone)}${REPLY_HINT}
 // expiring, etc. This is the missing piece that let the bot stay down for 2
 // days unnoticed. Debounced in-memory per failure-kind so an outage pings
 // once every few minutes instead of on every message.
+//
+// An alert about one customer (a message that could not be saved) carries a
+// `subject` and is debounced per kind + subject instead: otherwise a customer
+// whose messages fail over and over would hide, for ten minutes at a time,
+// the loss of every other customer's message. So that an outage hitting
+// everyone still pings a few times rather than once per customer, at most
+// FAILURE_BURST_MAX alerts of one kind go out per window.
 // ---------------------------------------------------------------------------
 
 const FAILURE_DEBOUNCE_MINUTES = 10
+const FAILURE_WINDOW_MS = FAILURE_DEBOUNCE_MINUTES * 60 * 1000
+const FAILURE_BURST_MAX = 5
 const lastFailureAlertAt = new Map<string, number>()
+const recentAlertsByKind = new Map<string, number[]>()
+
+/**
+ * Whether an alert of this kind (about this subject) may go out now, and if
+ * so, record it. Exported for tests.
+ */
+export function claimFailureAlert(kind: string, subject?: string, now = Date.now()): boolean {
+  const key = subject ? `${kind}\u0000${subject}` : kind
+  const last = lastFailureAlertAt.get(key) ?? 0
+  if (now - last < FAILURE_WINDOW_MS) return false
+  if (subject) {
+    const recent = (recentAlertsByKind.get(kind) ?? []).filter((t) => now - t < FAILURE_WINDOW_MS)
+    recentAlertsByKind.set(kind, recent)
+    if (recent.length >= FAILURE_BURST_MAX) return false
+    recent.push(now)
+  }
+  lastFailureAlertAt.set(key, now)
+  return true
+}
 
 /**
  * Alert the operator that a system component is failing. Best-effort across two
  * channels (WhatsApp + push) so a single dead channel doesn't hide the outage.
- * `kind` is a short, stable label used for debouncing (e.g. "Bot de IA caído").
+ * `kind` is a short, stable label used for debouncing (e.g. "Bot de IA caído");
+ * `subject` (e.g. the customer) makes the debounce per kind + subject.
  */
 export async function alertAdminSystemFailure(
   kind: string,
-  detail: string
+  detail: string,
+  opts: { subject?: string } = {}
 ): Promise<void> {
-  const now = Date.now()
-  const last = lastFailureAlertAt.get(kind) ?? 0
-  if (now - last < FAILURE_DEBOUNCE_MINUTES * 60 * 1000) return
-  lastFailureAlertAt.set(kind, now)
+  if (!claimFailureAlert(kind, opts.subject)) return
 
   const alert = `🚨 *Falla del CRM Veloce*
 
@@ -188,7 +215,9 @@ ${detail}
       title: `🚨 ${kind}`,
       body: detail.slice(0, 180),
       url: "/inbox",
-      tag: `sysfail-${kind}`,
+      // One notification per subject: two customers' alerts must not
+      // replace each other on the phone.
+      tag: opts.subject ? `sysfail-${kind}-${opts.subject}` : `sysfail-${kind}`,
       urgency: "high",
     }),
     sendToOperators(alert),

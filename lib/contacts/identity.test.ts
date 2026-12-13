@@ -16,6 +16,8 @@ import {
   violatedContactIdentifier,
   whatsappKey,
   describeDbError,
+  dbErrorSummary,
+  isPlaceholderName,
 } from "@/lib/contacts/identity"
 
 // --- whatsappKey -------------------------------------------------------------
@@ -127,11 +129,58 @@ test("which identifier of a contact collided", () => {
   assert.equal(violatedContactIdentifier(foreignKey), null)
 })
 
-test("an error reads as code and message in logs and alerts", () => {
+test("an error reads as code and message in logs", () => {
   assert.equal(
     describeDbError(unique),
     '23505: duplicate key value violates unique constraint "crm_contacts_whatsapp_key_unique"'
   )
   assert.equal(describeDbError({ message: "fetch failed" }), "sin código: fetch failed")
   assert.equal(describeDbError(null), "sin detalle")
+})
+
+test("alerts say what went wrong in Spanish, never Postgres' own text", () => {
+  assert.match(dbErrorSummary(unique), /contacto que ya existe/)
+  assert.match(dbErrorSummary(foreignKey), /fusionó o se borró/)
+  assert.match(dbErrorSummary({ message: "insert returned no row" }), /no respondió o no confirmó/)
+  assert.match(dbErrorSummary({ code: "PGRST301", message: "JWT expired" }), /no respondió/)
+  assert.match(dbErrorSummary({ code: "22P02", message: "invalid input syntax" }), /rechazó/)
+  assert.match(dbErrorSummary(null), /no respondió/)
+  for (const err of [unique, foreignKey, { message: "insert returned no row" }]) {
+    assert.doesNotMatch(dbErrorSummary(err), /duplicate|violates|insert|\d{5}/)
+  }
+})
+
+// --- isPlaceholderName (twin of crm_is_placeholder_name) -----------------------
+
+test("names the system makes up are placeholders", () => {
+  for (const [first, last] of [
+    ["Instagram", "User 000101"],
+    ["Facebook", "User 000101"],
+    ["Cliente", "oculto …4523"],
+    ["Usuario", "…1234"],
+    ["+573000000101", ""],
+    ["3000000101", null],
+    ["", "Ruiz"],
+    [null, null],
+    ["Facebook", ""],
+    ["facebook", null],
+    ["  Instagram ", "  "],
+  ] as const) {
+    assert.equal(isPlaceholderName(first, last), true, `${first} ${last}`)
+  }
+})
+
+test("a real name is not a placeholder", () => {
+  for (const [first, last] of [
+    ["Ana", "Ruiz"],
+    ["Ana", ""],
+    // What Lead Ads used to invent. The SQL twin does not count it, so Lead
+    // Ads no longer makes it up (it leaves "Facebook" alone).
+    ["Facebook", "Lead"],
+    ["Instagramer", ""],
+    ["Usuarios", "Felices"],
+    ["12345", ""], // under 6 digits
+  ] as const) {
+    assert.equal(isPlaceholderName(first, last), false, `${first} ${last}`)
+  }
 })
