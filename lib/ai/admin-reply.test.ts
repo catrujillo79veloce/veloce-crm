@@ -1,6 +1,7 @@
 // ---------------------------------------------------------------------------
 // Tests for an operator's swipe-reply to an alert, forwarded to a WhatsApp
-// customer: it goes out on the customer's number, or not at all.
+// customer: it goes out on the customer's number, or not at all, and then
+// the bot is paused on every copy of that customer.
 //
 //   npm test
 // ---------------------------------------------------------------------------
@@ -20,7 +21,11 @@ const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString
 function harness(lastCustomerMessage: Row) {
   const db = new FakeSupabase({
     crm_admin_alerts: [{ wa_message_id: "wamid.alert-1", contact_id: "c1", channel: "whatsapp" }],
-    crm_contacts: [{ id: "c1", first_name: "Ana", whatsapp_phone: CUSTOMER_PHONE }],
+    crm_contacts: [
+      { id: "c1", first_name: "Ana", whatsapp_phone: CUSTOMER_PHONE, ai_enabled: true, ai_paused_at: null },
+      // The same customer saved a second time (two first messages at once).
+      { id: "c1-copy", first_name: "Ana", whatsapp_phone: "573001110008", ai_enabled: true, ai_paused_at: null },
+    ],
     crm_interactions: [
       {
         contact_id: "c1",
@@ -46,11 +51,13 @@ function harness(lastCustomerMessage: Row) {
       },
     })
   const saved = () => db.table("crm_interactions").filter((r) => r.direction === "outbound")
-  return { reply, sends, saved }
+  const botOn = () =>
+    db.table("crm_contacts").map((c) => [c.id, c.ai_enabled, c.ai_paused_at !== null])
+  return { reply, sends, saved, botOn }
 }
 
 test("window closed: the operator is told, the customer gets nothing", async () => {
-  const { reply, sends, saved } = harness({
+  const { reply, sends, saved, botOn } = harness({
     occurred_at: hoursAgo(30),
     channel_metadata: { provider: "telnyx" },
   })
@@ -61,10 +68,14 @@ test("window closed: the operator is told, the customer gets nothing", async () 
   assert.equal(sends[0].to, OPERATOR)
   assert.match(sends[0].text, /No lo envié/)
   assert.equal(saved().length, 0)
+  assert.deepEqual(botOn(), [
+    ["c1", true, false],
+    ["c1-copy", true, false],
+  ])
 })
 
-test("window open on the 305: forwarded by the 305, then confirmed to the operator", async () => {
-  const { reply, sends, saved } = harness({
+test("window open on the 305: forwarded by the 305, bot paused on both copies, operator told", async () => {
+  const { reply, sends, saved, botOn } = harness({
     occurred_at: hoursAgo(2),
     channel_metadata: { provider: "telnyx" },
   })
@@ -81,4 +92,9 @@ test("window open on the 305: forwarded by the 305, then confirmed to the operat
   assert.match(sends[1].text, /Enviado a Ana/)
   assert.equal(saved().length, 1)
   assert.equal(saved()[0].channel_metadata.provider, "telnyx")
+  // Paused for 30 minutes (with a time), on both copies.
+  assert.deepEqual(botOn(), [
+    ["c1", false, true],
+    ["c1-copy", false, true],
+  ])
 })

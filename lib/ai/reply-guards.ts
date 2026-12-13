@@ -3,6 +3,7 @@
 import type { createAdminClient } from "@/lib/supabase/admin"
 import { shouldAIReply } from "@/lib/ai/should-reply"
 import { transcribeAudio } from "@/lib/ai/transcribe"
+import { samePhoneContactIds } from "@/lib/whatsapp/customer-route"
 
 type Admin = ReturnType<typeof createAdminClient>
 
@@ -51,6 +52,39 @@ export async function transcribeOutboundAudios(
 }
 
 /**
+ * Every contact of one WhatsApp customer: this one first, then the copies
+ * with the same phone. Two first messages a second or two apart run in
+ * parallel, neither finds the contact, and each creates one; whatever the bot
+ * decides must hold for the customer, not for one copy. Never throws: on a
+ * lookup error it is just this contact, as before copies were considered.
+ */
+export async function customerCopies(
+  supabase: Admin,
+  contactId: string,
+  phone: string | null | undefined
+): Promise<string[]> {
+  if (!phone) return [contactId]
+  try {
+    return await samePhoneContactIds(supabase, { id: contactId, whatsapp_phone: phone })
+  } catch (e) {
+    console.error("[ReplyGuards] Copy lookup failed, using one contact:", e)
+    return [contactId]
+  }
+}
+
+/** shouldAIReply on every copy of the customer: the first "no" decides. */
+export async function shouldAIReplyToAll(
+  supabase: Admin,
+  contactIds: string[]
+): Promise<{ ok: boolean; reason?: string }> {
+  for (const id of contactIds) {
+    const gate = await shouldAIReply(supabase, id)
+    if (!gate.ok) return gate
+  }
+  return { ok: true }
+}
+
+/**
  * True when `messageId` is still the customer's newest message.
  *
  * Customers often send two or three messages in a row. Each one triggers its
@@ -58,31 +92,54 @@ export async function transcribeOutboundAudios(
  * on top of each other. Only the run for the newest message replies; it already
  * has the earlier ones in its history. On a lookup error we answer anyway:
  * a double reply is better than none.
+ *
+ * `contactIds`: every copy of the customer (customerCopies), so two messages
+ * saved on two copies still get one reply.
  */
 export async function isLatestInbound(
   supabase: Admin,
-  contactId: string,
+  contactIds: string | string[],
   type: string,
   messageId: string | null | undefined
 ): Promise<boolean> {
   if (!messageId) return true
+  const ids = Array.isArray(contactIds) ? contactIds : [contactIds]
   const { data, error } = await supabase
     .from("crm_interactions")
-    .select("channel_message_id, body, media_type")
-    .eq("contact_id", contactId)
+    .select("channel_message_id, body, media_type, occurred_at")
+    .in("contact_id", ids)
     .eq("type", type)
     .eq("direction", "inbound")
     .order("occurred_at", { ascending: false })
-    .limit(1)
-    .maybeSingle()
-  if (error || !data) return true
-  if (!data.channel_message_id || data.channel_message_id === messageId) return true
+    .limit(5)
+  if (error || !data?.length) return true
+  const newest = newestMessage(data as InboundRow[])
+  if (!newest.channel_message_id || newest.channel_message_id === messageId) return true
   // A newer message exists. Leave the reply to its run only if that run has
   // something to answer (text, voice note or photo); a trailing sticker or
   // reaction would otherwise leave the customer with no reply at all.
   const answerable =
-    !!data.body || data.media_type === "audio" || data.media_type === "image"
+    !!newest.body || newest.media_type === "audio" || newest.media_type === "image"
   return !answerable
+}
+
+interface InboundRow {
+  channel_message_id: string | null
+  body: string | null
+  media_type: string | null
+  occurred_at: string
+}
+
+/**
+ * The newest of rows sorted newest first. WhatsApp times have one-second
+ * precision, so two messages can tie: every run must then pick the same one,
+ * or both would answer (or neither). Ties go to the highest message id.
+ */
+function newestMessage(rows: InboundRow[]): InboundRow {
+  const top = Date.parse(rows[0].occurred_at)
+  return rows
+    .filter((r) => Date.parse(r.occurred_at) === top)
+    .reduce((a, b) => (String(b.channel_message_id ?? "") > String(a.channel_message_id ?? "") ? b : a))
 }
 
 /**
@@ -93,15 +150,22 @@ export async function isLatestInbound(
  * shop may have answered from the phone or the inbox, or the bot may have been
  * switched off. The pause was checked before writing; check it again so the
  * bot's reply never lands on top of a person's.
+ *
+ * With `phone` (WhatsApp), every copy of the customer counts: their newest
+ * message on any copy, and the pause on each copy. The copies are looked up
+ * now, not when the run started: a copy created by a parallel first message
+ * may not have existed then.
  */
 export async function replyStillWanted(
   supabase: Admin,
   contactId: string,
   type: string,
-  messageId: string | null | undefined
+  messageId: string | null | undefined,
+  opts: { phone?: string | null } = {}
 ): Promise<{ ok: boolean; reason?: string }> {
-  if (!(await isLatestInbound(supabase, contactId, type, messageId))) {
+  const ids = await customerCopies(supabase, contactId, opts.phone)
+  if (!(await isLatestInbound(supabase, ids, type, messageId))) {
     return { ok: false, reason: "newer_message" }
   }
-  return shouldAIReply(supabase, contactId)
+  return shouldAIReplyToAll(supabase, ids)
 }

@@ -32,7 +32,6 @@ import {
 import { generateAgentResponse } from "@/lib/ai/veloce-agent"
 import { detectHotMessage, sendHotAlert } from "@/lib/ai/hot-detector"
 import { notifyAdminOfNewMessage, alertAdminSystemFailure } from "@/lib/ai/notify-admin"
-import { shouldAIReply } from "@/lib/ai/should-reply"
 import {
   downloadAndStore,
   getWhatsAppMediaUrl,
@@ -48,7 +47,12 @@ import {
   type HistoryRow,
 } from "@/lib/ai/build-ai-input"
 import { classifyIntent } from "@/lib/ai/classify-intent"
-import { replyStillWanted, transcribeOutboundAudios } from "@/lib/ai/reply-guards"
+import {
+  customerCopies,
+  replyStillWanted,
+  shouldAIReplyToAll,
+  transcribeOutboundAudios,
+} from "@/lib/ai/reply-guards"
 import { applyIntentTag } from "@/lib/ai/apply-intent-tag"
 import { isOwnPhone } from "@/lib/ai/operators"
 import { sendFailureAlert } from "@/lib/integrations/send-failures"
@@ -316,7 +320,12 @@ export async function processWhatsAppMessages(
       }
 
       // --- AI REPLY GATE: respect per-contact pause + global pause ---
-      const gate = await shouldAIReply(supabase, contactId)
+      // On every copy of this customer: the bot switched off (or paused) on
+      // the copy the team has open must not answer on the other one.
+      const gate = await shouldAIReplyToAll(
+        supabase,
+        await customerCopies(supabase, contactId, normalizedPhone)
+      )
       if (!gate.ok) {
         console.log(
           `[WhatsApp] AI skipped for ${contactId} — reason=${gate.reason}`
@@ -328,11 +337,15 @@ export async function processWhatsAppMessages(
       // Voice notes the team sent from the inbox: let the bot read them.
       await transcribeOutboundAudios(supabase, contactId, "whatsapp_message")
 
+      // Every copy of the customer: a first message saved on a parallel copy
+      // belongs to this conversation (looked up again on each read, since
+      // that copy may appear while waiting for the app's greeting).
       const readHistory = async (): Promise<HistoryRow[]> => {
+        const copies = await customerCopies(supabase, contactId, normalizedPhone)
         const { data } = await supabase
           .from("crm_interactions")
           .select(HISTORY_COLUMNS)
-          .eq("contact_id", contactId)
+          .in("contact_id", copies)
           .eq("type", "whatsapp_message")
           .order("occurred_at", { ascending: false })
           .limit(10)
@@ -394,7 +407,8 @@ export async function processWhatsAppMessages(
         supabase,
         contactId,
         "whatsapp_message",
-        msg.messageId
+        msg.messageId,
+        { phone: normalizedPhone }
       )
       if (!lastLook.ok) {
         console.log(
