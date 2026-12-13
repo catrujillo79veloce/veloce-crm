@@ -37,6 +37,12 @@ test("the same long text sent later is a person (it can be pasted)", () => {
   assert.equal(isAutomaticEcho({ ...opening, text: GREETING, secondsAfterCustomer: 22 }), false)
 })
 
+test("8 s after the customer's first message is the limit; 9 s is a person", () => {
+  // Automatic ones leave 2–6 s after it; the fastest person ever took 8 s.
+  assert.equal(isAutomaticEcho({ ...opening, text: GREETING, secondsAfterCustomer: 8 }), true)
+  assert.equal(isAutomaticEcho({ ...opening, text: GREETING, secondsAfterCustomer: 9 }), false)
+})
+
 test("a short text is a person, however fast", () => {
   // "Hola buenos días", typed by hand to many customers.
   assert.equal(
