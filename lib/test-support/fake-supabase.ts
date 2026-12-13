@@ -6,13 +6,78 @@
 // single, maybeSingle), so a test can run the real functions against a small
 // table set and then look at what they wrote. Not a database: no joins, no
 // RPC, and `or` understands only flat "col.op.value" lists.
+//
+// The constraints the ingest code depends on are imitated: the unique index
+// on crm_interactions.channel_message_id, the three unique indexes of
+// crm_contacts (WhatsApp key, instagram_id, facebook_id) on insert and
+// update, and, when a test asks for it, the foreign key from
+// crm_interactions.contact_id to crm_contacts. Rows a test seeds directly are
+// not checked, so a test can still start from duplicates made before the
+// indexes existed.
 // ---------------------------------------------------------------------------
 
 import type { createAdminClient } from "@/lib/supabase/admin"
+import { CONTACT_UNIQUE_INDEXES, whatsappKey } from "@/lib/contacts/identity"
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Row = Record<string, any>
-type Result = { data: unknown; error: { code?: string; message: string } | null }
+type DbError = { code?: string; message: string; details?: string }
+type Result = { data: unknown; error: DbError | null }
+
+export interface FakeOptions {
+  /**
+   * Refuse a crm_interactions row whose contact_id is not in crm_contacts
+   * (23503), like the real foreign key. Off by default: many tests save
+   * messages for contacts they never seed.
+   */
+  contactForeignKey?: boolean
+}
+
+/** crm_contacts' unique indexes: the column each guards and its key. */
+const CONTACT_INDEXES: { column: string; name: string; key: (row: Row) => string | null }[] = [
+  {
+    column: "whatsapp_phone",
+    name: CONTACT_UNIQUE_INDEXES.whatsapp_phone,
+    key: (row) => whatsappKey(row.whatsapp_phone),
+  },
+  {
+    column: "instagram_id",
+    name: CONTACT_UNIQUE_INDEXES.instagram_id,
+    key: (row) => (row.instagram_id ? String(row.instagram_id) : null),
+  },
+  {
+    column: "facebook_id",
+    name: CONTACT_UNIQUE_INDEXES.facebook_id,
+    key: (row) => (row.facebook_id ? String(row.facebook_id) : null),
+  },
+]
+
+function uniqueViolation(name: string, key: string): DbError {
+  return {
+    code: "23505",
+    message: `duplicate key value violates unique constraint "${name}"`,
+    details: `Key (${name})=(${key}) already exists.`,
+  }
+}
+
+/**
+ * The first unique index of crm_contacts that `changed` would break, given
+ * the table as it would be afterwards (`after`). Only the indexes whose
+ * column `columns` touches are checked, as an update leaves the rest alone.
+ */
+function contactConflict(changed: Row[], after: Row[], columns: string[]): DbError | null {
+  for (const index of CONTACT_INDEXES) {
+    if (!columns.includes(index.column)) continue
+    for (const row of changed) {
+      const key = index.key(row)
+      if (key === null) continue
+      if (after.some((other) => other !== row && index.key(other) === key)) {
+        return uniqueViolation(index.name, key)
+      }
+    }
+  }
+  return null
+}
 
 const ISO = /^\d{4}-\d{2}-\d{2}T/
 
@@ -179,7 +244,38 @@ class FakeQuery implements PromiseLike<Result> {
       for (const r of incoming) {
         const id = r.channel_message_id
         if (id != null && rows.some((x) => x.channel_message_id === id)) {
-          return { data: null, error: { code: "23505", message: "duplicate key" } }
+          return {
+            data: null,
+            error: {
+              code: "23505",
+              message: 'duplicate key value violates unique constraint "idx_crm_interactions_channel_msg"',
+            },
+          }
+        }
+      }
+      if (this.table === "crm_contacts") {
+        const conflict = contactConflict(
+          incoming,
+          [...rows, ...incoming],
+          CONTACT_INDEXES.map((i) => i.column)
+        )
+        if (conflict) return { data: null, error: conflict }
+      }
+      if (this.table === "crm_interactions" && this.db.options.contactForeignKey) {
+        const contacts = this.db.table("crm_contacts")
+        const orphan = incoming.find(
+          (r) => r.contact_id != null && !contacts.some((c) => c.id === r.contact_id)
+        )
+        if (orphan) {
+          return {
+            data: null,
+            error: {
+              code: "23503",
+              message:
+                'insert or update on table "crm_interactions" violates foreign key constraint "crm_interactions_contact_id_fkey"',
+              details: `Key (contact_id)=(${orphan.contact_id}) is not present in table "crm_contacts".`,
+            },
+          }
         }
       }
       rows.push(...incoming)
@@ -187,6 +283,16 @@ class FakeQuery implements PromiseLike<Result> {
       out = incoming
     } else if (this.action === "update") {
       out = rows.filter((r) => this.filters.every((f) => f(r)))
+      if (this.table === "crm_contacts" && out.length > 0) {
+        const patch = this.payload as Row
+        const patched = out.map((r) => ({ ...r, ...patch }))
+        const after = rows.map((r) => {
+          const i = out.indexOf(r)
+          return i === -1 ? r : patched[i]
+        })
+        const conflict = contactConflict(patched, after, Object.keys(patch))
+        if (conflict) return { data: null, error: conflict }
+      }
       for (const r of out) Object.assign(r, this.payload)
       if (!this.returning) return { data: null, error: null }
     } else {
@@ -217,7 +323,10 @@ export class FakeSupabase {
   private tables: Record<string, Row[]> = {}
   private seq = 0
 
-  constructor(seed: Record<string, Row[]> = {}) {
+  constructor(
+    seed: Record<string, Row[]> = {},
+    readonly options: FakeOptions = {}
+  ) {
     for (const [name, rows] of Object.entries(seed)) {
       this.tables[name] = rows.map((r) => ({ ...r }))
     }

@@ -10,9 +10,15 @@
 // ("2433…", 16 digits): no phone, and every send to it failed (Telnyx
 // 40310). A contact still stored that way is upgraded to the real id the
 // next time the customer writes or the shop answers from the phone.
+//
+// The database keeps one contact per address: a unique index on
+// crm_whatsapp_key(whatsapp_phone) (whatsappKey in lib/contacts/identity).
+// The lookup here searches every stored form that index treats as the same
+// address, so a contact the index refuses to repeat is always found.
 // ---------------------------------------------------------------------------
 
 import type { createAdminClient } from "@/lib/supabase/admin"
+import { isUniqueViolation } from "@/lib/contacts/identity"
 import { isWhatsAppUserId, normalizePhone } from "@/lib/utils"
 
 type AdminClient = ReturnType<typeof createAdminClient>
@@ -46,6 +52,8 @@ export function legacyUserIdForm(address: string): string | null {
  * Every stored form that means this address (normalized first). A phone
  * outside Colombia is stored without "+" when it comes in ("52…") but the
  * shop's echoes name it with "+" ("+52…"): both forms are the same number.
+ * A Colombian mobile can also sit there as its 10 digits alone (a manual or
+ * older entry); the unique index counts that as the same number too.
  */
 export function whatsappAddressVariants(address: string): string[] {
   const normalized = normalizePhone(address)
@@ -55,7 +63,9 @@ export function whatsappAddressVariants(address: string): string[] {
     return legacy ? [normalized, legacy] : [normalized]
   }
   const other = normalized.startsWith("+") ? normalized.slice(1) : "+" + normalized
-  return other.length > 1 ? [normalized, other] : [normalized]
+  if (other.length <= 1) return [normalized]
+  const local = /^\+573\d{9}$/.test(normalized) ? normalized.slice(3) : null
+  return local ? [normalized, other, local] : [normalized, other]
 }
 
 /** Identity fields of a contact created from a WhatsApp message. */
@@ -137,7 +147,12 @@ async function upgradeLegacyContact(
   if (row.phone === legacy) changes.phone = null
   if (row.first_name === legacy) Object.assign(changes, hiddenNumberName(address))
   const { error } = await supabase.from("crm_contacts").update(changes).eq("id", row.id)
-  if (error) {
+  if (isUniqueViolation(error)) {
+    // A contact under the real id already exists (the unique index refuses a
+    // second one): this row stays in the old form until the two are merged.
+    // Both are still returned, so nothing of this customer is lost meanwhile.
+    console.warn("[WhatsApp] Hidden-number contact not upgraded, the real id has its own contact:", row.id)
+  } else if (error) {
     console.error("[WhatsApp] Could not upgrade a hidden-number contact:", error)
   } else {
     console.log("[WhatsApp] Hidden-number contact upgraded:", row.id)

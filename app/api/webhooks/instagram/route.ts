@@ -27,6 +27,12 @@ import {
 import { classifyIntent } from "@/lib/ai/classify-intent"
 import { isLatestInbound, transcribeOutboundAudios } from "@/lib/ai/reply-guards"
 import { applyIntentTag } from "@/lib/ai/apply-intent-tag"
+import { describeDbError } from "@/lib/contacts/identity"
+import {
+  findContactBySocialId,
+  findOrCreateContact,
+  saveInboundInteraction,
+} from "@/lib/contacts/ingest"
 
 // Allow up to 60s for AI response generation + Instagram send
 export const maxDuration = 60
@@ -130,22 +136,55 @@ async function processInstagramMessages(body: any) {
         continue
       }
 
-      // --- Upsert contact by instagram_id ---
-      let contactId: string
+      // --- Find or create the contact by instagram_id ---
+      // Meta often delivers the same event twice at once: for a new customer
+      // both runs try to create the contact, and the one that loses (23505)
+      // uses the contact the other created (see lib/contacts/ingest).
+      const findContact = () => findContactBySocialId(supabase, "instagram_id", msg.senderId)
+      const resolved = await findOrCreateContact({
+        label: "Instagram",
+        find: findContact,
+        create: async () =>
+          await supabase
+            .from("crm_contacts")
+            .insert({
+              first_name: "Instagram",
+              last_name: `User ${msg.senderId.slice(-6)}`,
+              instagram_id: msg.senderId,
+              source: "instagram",
+              source_detail: msg.referral
+                ? `Pauta: ${msg.referral.headline ?? msg.referral.source_id ?? "Click-to-Instagram"}`
+                : null,
+              utm_source: msg.referral ? "meta_ctd" : null,
+              city: "Medellin",
+              status: "active",
+              interests: [],
+            })
+            .select("id")
+            .single(),
+      })
 
-      const { data: existingContact } = await supabase
-        .from("crm_contacts")
-        .select("id, utm_source")
-        .eq("instagram_id", msg.senderId)
-        .limit(1)
+      if (!resolved.ok) {
+        console.error(
+          "[Instagram] MESSAGE LOST — contact could not be saved:",
+          describeDbError(resolved.error)
+        )
+        background.push(
+          alertAdminSystemFailure(
+            "Mensaje perdido al guardar",
+            `No se pudo guardar el contacto de un DM de Instagram (${describeDbError(resolved.error)}). Revísalo manualmente en Instagram.`
+          ).catch((e) => console.error("[Instagram] Loss alert failed:", e))
+        )
+        continue
+      }
 
-      if (existingContact && existingContact.length > 0) {
-        contactId = existingContact[0].id
+      let contactId = resolved.id
+      if (resolved.existing) {
         const contactUpdate: Record<string, unknown> = {
           updated_at: new Date().toISOString(),
         }
         // Late attribution: the contact existed before clicking the ad
-        if (msg.referral && !existingContact[0].utm_source) {
+        if (msg.referral && !resolved.existing.utm_source) {
           contactUpdate.source_detail = `Pauta: ${msg.referral.headline ?? msg.referral.source_id ?? "Click-to-Instagram"}`
           contactUpdate.utm_source = "meta_ctd"
         }
@@ -154,30 +193,6 @@ async function processInstagramMessages(body: any) {
           .update(contactUpdate)
           .eq("id", contactId)
       } else {
-        const { data: newContact, error: contactError } = await supabase
-          .from("crm_contacts")
-          .insert({
-            first_name: "Instagram",
-            last_name: `User ${msg.senderId.slice(-6)}`,
-            instagram_id: msg.senderId,
-            source: "instagram",
-            source_detail: msg.referral
-              ? `Pauta: ${msg.referral.headline ?? msg.referral.source_id ?? "Click-to-Instagram"}`
-              : null,
-            utm_source: msg.referral ? "meta_ctd" : null,
-            city: "Medellin",
-            status: "active",
-            interests: [],
-          })
-          .select("id")
-          .single()
-
-        if (contactError || !newContact) {
-          console.error("[Instagram] Contact creation failed:", contactError)
-          continue
-        }
-
-        contactId = newContact.id
         console.log("[Instagram] New contact created:", contactId)
       }
 
@@ -222,9 +237,11 @@ async function processInstagramMessages(body: any) {
       }
 
       // --- Save inbound message ---
-      const { error: inboundInsertError } = await supabase
-        .from("crm_interactions")
-        .insert({
+      // If a merge of duplicate contacts deleted this contact meanwhile
+      // (23503), the message goes to the contact that kept the Instagram id.
+      const saved = await saveInboundInteraction(
+        supabase,
+        {
           contact_id: contactId,
           type: "instagram_message",
           direction: "inbound",
@@ -243,28 +260,30 @@ async function processInstagramMessages(body: any) {
           vision_caption: visionCaption,
           media_caption: msg.media?.title ?? null,
           occurred_at: new Date(msg.timestamp).toISOString(),
-        })
-      if (inboundInsertError) {
-        // 23505 = unique guard on channel_message_id (a concurrent retry).
-        // Anything else means the customer's message was lost, which must not
-        // be logged as a harmless duplicate.
-        if (inboundInsertError.code === "23505") {
-          console.log("[Instagram] Duplicate webhook suppressed:", msg.messageId)
-        } else {
-          console.error(
-            "[Instagram] MESSAGE LOST — insert failed:",
-            inboundInsertError.code,
-            inboundInsertError.message
-          )
-          background.push(
-            alertAdminSystemFailure(
-              "Mensaje perdido al guardar",
-              `No se pudo guardar un DM de Instagram (${inboundInsertError.code ?? "sin código"}: ${inboundInsertError.message}). Revísalo manualmente en Instagram.`
-            ).catch((e) => console.error("[Instagram] Loss alert failed:", e))
-          )
+        },
+        {
+          label: "Instagram",
+          refindContact: async () => (await findContact())?.id ?? null,
         }
+      )
+      // "duplicate" = unique guard on channel_message_id (a concurrent
+      // retry). "lost" means the customer's message was lost, which must not
+      // be logged as a harmless duplicate.
+      if (saved.status === "duplicate") {
+        console.log("[Instagram] Duplicate webhook suppressed:", msg.messageId)
         continue
       }
+      if (saved.status === "lost") {
+        console.error("[Instagram] MESSAGE LOST — insert failed:", describeDbError(saved.error))
+        background.push(
+          alertAdminSystemFailure(
+            "Mensaje perdido al guardar",
+            `No se pudo guardar un DM de Instagram (${describeDbError(saved.error)}). Revísalo manualmente en Instagram.`
+          ).catch((e) => console.error("[Instagram] Loss alert failed:", e))
+        )
+        continue
+      }
+      contactId = saved.contactId
 
       console.log("[Instagram] Inbound saved for:", contactId)
 

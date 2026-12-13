@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server"
 import { z } from "zod"
 import { createAdminClient } from "@/lib/supabase/admin"
 import { normalizePhone } from "@/lib/utils"
+import { describeDbError, violatedContactIdentifier } from "@/lib/contacts/identity"
+import { assignContactIfUnassigned, findOrCreateLeadContact } from "@/lib/contacts/ingest"
 
 // ---------------------------------------------------------------------------
 // Rate limiting: in-memory store (max 5 submissions per IP per hour)
@@ -106,7 +108,10 @@ export async function POST(request: NextRequest) {
 
     const supabase = createAdminClient()
 
-    // --- Create contact ---
+    // --- Find or create the contact ---
+    const email = data.email ? data.email.toLowerCase().trim() : null
+    const phone = data.phone ? normalizePhone(data.phone) : null
+
     const contactInsert: Record<string, unknown> = {
       first_name: data.first_name.trim(),
       last_name: (data.last_name ?? "").trim(),
@@ -116,38 +121,44 @@ export async function POST(request: NextRequest) {
       interests: data.interests ?? [],
     }
 
-    if (data.email) contactInsert.email = data.email.toLowerCase().trim()
-    if (data.phone) {
-      contactInsert.phone = normalizePhone(data.phone)
-      contactInsert.whatsapp_phone = normalizePhone(data.phone)
+    if (email) contactInsert.email = email
+    if (phone) {
+      contactInsert.phone = phone
+      contactInsert.whatsapp_phone = phone
     }
     if (data.utm_source) contactInsert.utm_source = data.utm_source
     if (data.utm_medium) contactInsert.utm_medium = data.utm_medium
     if (data.utm_campaign) contactInsert.utm_campaign = data.utm_campaign
 
-    const { data: contact, error: contactError } = await supabase
-      .from("crm_contacts")
-      .insert(contactInsert)
-      .select("id")
-      .single()
+    // A customer already in the CRM (same phone, or same email when there is
+    // no phone) gets the lead on their contact. This form needs no login, so
+    // that contact's data is never overwritten: anyone could type a
+    // customer's phone here. A double click lands on one contact too.
+    const resolved = await findOrCreateLeadContact(supabase, {
+      phone,
+      email,
+      insert: contactInsert,
+      label: "LeadForm",
+    })
 
-    if (contactError || !contact) {
-      console.error("[LeadForm] Contact creation failed:", contactError)
+    if (!resolved.ok) {
+      console.error(
+        "[LeadForm] Contact creation failed:",
+        describeDbError(resolved.error),
+        violatedContactIdentifier(resolved.error) ?? ""
+      )
       return NextResponse.json(
         { success: false, error: "Error al procesar tu solicitud" },
         { status: 500 }
       )
     }
+    const contact = { id: resolved.id }
 
     // --- Auto-assign via round-robin ---
     const assignedTo = await getNextRoundRobinMember(supabase)
 
-    if (assignedTo) {
-      await supabase
-        .from("crm_contacts")
-        .update({ assigned_to: assignedTo })
-        .eq("id", contact.id)
-    }
+    // A returning customer keeps the person they already have.
+    await assignContactIfUnassigned(supabase, contact.id, assignedTo)
 
     // --- Create lead ---
     const { data: maxPosData } = await supabase
