@@ -46,6 +46,15 @@ function literal(raw: string): unknown {
   return raw
 }
 
+/** SQL LIKE (case-sensitive): % is any run of characters, _ is one. */
+function likePattern(pattern: string): RegExp {
+  const body = pattern
+    .split("")
+    .map((ch) => (ch === "%" ? ".*" : ch === "_" ? "." : ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+    .join("")
+  return new RegExp(`^${body}$`, "s")
+}
+
 function test(op: string, a: unknown, b: unknown): boolean {
   switch (op) {
     case "eq":
@@ -64,6 +73,8 @@ function test(op: string, a: unknown, b: unknown): boolean {
       return a != null && compare(a, b) <= 0
     case "in":
       return Array.isArray(b) && b.some((v) => equal(a, v))
+    case "like":
+      return typeof a === "string" && typeof b === "string" && likePattern(b).test(a)
     default:
       throw new Error(`fake-supabase: operator ${op} not supported`)
   }
@@ -129,6 +140,9 @@ class FakeQuery implements PromiseLike<Result> {
   }
   not(column: string, op: string, value: unknown) {
     return this.where(column, op, value, true)
+  }
+  like(column: string, pattern: string) {
+    return this.where(column, "like", pattern)
   }
   /** Flat PostgREST list: "a.eq.true,b.not.is.null". */
   or(expression: string): this {

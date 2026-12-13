@@ -9,38 +9,27 @@ import assert from "node:assert/strict"
 
 import {
   findContactWithWhatsApp,
-  whatsappLookupForms,
+  whatsappLookupPattern,
   whatsappTakenMessage,
 } from "@/lib/contacts/form-conflicts"
+import { whatsappKey } from "@/lib/contacts/identity"
 import { FakeSupabase } from "@/lib/test-support/fake-supabase"
 
 // Made-up phones and WhatsApp user ids.
 const HIDDEN = "CO.1234567890123456"
 
-test("a Colombian mobile is looked up in every form the unique key treats as equal", () => {
-  for (const typed of ["+573001110030", "573001110030", "3001110030", "300 111 0030"]) {
-    assert.deepEqual(
-      [...whatsappLookupForms(typed)].sort(),
-      ["+573001110030", "3001110030", "573001110030"],
-      typed
-    )
+test("the lookup pattern is the last 10 digits of the key", () => {
+  for (const typed of ["+573001110030", "573001110030", "3001110030", "300 111 0030", "+3001110030"]) {
+    assert.equal(whatsappLookupPattern(typed), "%3001110030", typed)
   }
+  assert.equal(whatsappLookupPattern(HIDDEN), "%7890123456")
+  assert.equal(whatsappLookupPattern("1234567890123456"), "%7890123456")
+  assert.equal(whatsappLookupPattern("12345"), "%12345")
 })
 
-test("a foreign number is looked up with and without +", () => {
-  assert.deepEqual([...whatsappLookupForms("+5215511100300")].sort(), [
-    "+5215511100300",
-    "5215511100300",
-  ])
-})
-
-test("a hidden number is looked up as its id and its old digits-only form", () => {
-  assert.deepEqual(whatsappLookupForms(HIDDEN), [HIDDEN, "1234567890123456"])
-})
-
-test("nothing to look up for an empty address", () => {
-  assert.deepEqual(whatsappLookupForms(""), [])
-  assert.deepEqual(whatsappLookupForms("abc"), [])
+test("nothing to look up for an address without digits", () => {
+  assert.equal(whatsappLookupPattern(""), null)
+  assert.equal(whatsappLookupPattern("abc"), null)
 })
 
 function db() {
@@ -74,15 +63,57 @@ function db() {
         whatsapp_phone: HIDDEN,
         created_at: "2026-11-04T10:00:00.000Z",
       },
+      {
+        // Same last 10 digits as "other", another country: another customer.
+        id: "foreign",
+        first_name: "Caro",
+        last_name: "Fuera",
+        whatsapp_phone: "+523001110032",
+        created_at: "2026-10-01T10:00:00.000Z",
+      },
+      {
+        // A hidden id whose digits end like a Colombian mobile.
+        id: "hidden-tail",
+        first_name: "Cliente",
+        last_name: "oculto …0033",
+        whatsapp_phone: "CO.1234563001110033",
+        created_at: "2026-10-01T10:00:00.000Z",
+      },
     ],
   })
 }
 
 test("finds the oldest contact that has the WhatsApp, whatever form it was typed in", async () => {
   const fake = db()
-  const found = await findContactWithWhatsApp(fake.client, "300 111 0030")
-  assert.equal(found?.id, "other")
-  assert.equal(found?.first_name, "Beto")
+  for (const typed of ["300 111 0030", "+573001110030", "573001110030", "+3001110030"]) {
+    const found = await findContactWithWhatsApp(fake.client, typed)
+    assert.equal(found?.id, "other", typed)
+    assert.equal(found?.first_name, "Beto", typed)
+  }
+})
+
+test("finds exactly what the unique key calls equal, and nothing else", async () => {
+  const fake = db()
+  for (const row of fake.table("crm_contacts")) {
+    const found = await findContactWithWhatsApp(fake.client, row.whatsapp_phone, row.id)
+    const twin = fake
+      .table("crm_contacts")
+      .filter((r) => r.id !== row.id && whatsappKey(r.whatsapp_phone) === whatsappKey(row.whatsapp_phone))
+      .sort((a, b) => a.created_at.localeCompare(b.created_at))[0]
+    assert.equal(found?.id ?? null, twin?.id ?? null, row.id)
+  }
+})
+
+test("the same last digits in another country's number are another customer", async () => {
+  const fake = db()
+  assert.equal(await findContactWithWhatsApp(fake.client, "+573001110032"), null)
+  assert.equal((await findContactWithWhatsApp(fake.client, "+523001110032"))?.id, "foreign")
+})
+
+test("a hidden id whose digits end like a phone never takes that phone's contact", async () => {
+  const fake = db()
+  assert.equal(await findContactWithWhatsApp(fake.client, "3001110033"), null)
+  assert.equal((await findContactWithWhatsApp(fake.client, "CO.1234563001110033"))?.id, "hidden-tail")
 })
 
 test("editing a contact never finds the contact itself", async () => {
@@ -94,9 +125,11 @@ test("editing a contact never finds the contact itself", async () => {
   )
 })
 
-test("finds a hidden-number customer by its id", async () => {
+test("finds a hidden-number customer by its id, its old digits-only form or another prefix", async () => {
   const fake = db()
-  assert.equal((await findContactWithWhatsApp(fake.client, HIDDEN))?.id, "hidden")
+  for (const typed of [HIDDEN, "1234567890123456", "XX.1234567890123456"]) {
+    assert.equal((await findContactWithWhatsApp(fake.client, typed))?.id, "hidden", typed)
+  }
 })
 
 test("no match, no contact", async () => {

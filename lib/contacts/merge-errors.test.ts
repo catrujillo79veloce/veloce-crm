@@ -32,9 +32,29 @@ test("a contact that no longer exists is a 404", () => {
   assert.equal(mergeFailure({ code: "P0002", message: "query returned no rows" }).status, 404)
 })
 
-test("merging a contact into itself is refused", () => {
-  const failure = mergeFailure({ code: "P0001", message: "no se puede fusionar un contacto consigo mismo" })
+test("merging a contact into itself is refused (008 raises it with 22023)", () => {
+  for (const code of ["22023", "P0001"]) {
+    const failure = mergeFailure({ code, message: "no se puede fusionar un contacto consigo mismo" })
+    assert.equal(failure.status, 400, code)
+    assert.equal(failure.error, "No puedes fusionar un contacto consigo mismo.", code)
+  }
+})
+
+test("missing ids (008's other 22023) are a 400, not a 500", () => {
+  const failure = mergeFailure({ code: "22023", message: "faltan los contactos a fusionar" })
   assert.equal(failure.status, 400)
+  assert.match(failure.error, /No se cambió nada/)
+})
+
+test("the errors migration 008 raises, with their real codes", () => {
+  assert.equal(mergeFailure({ code: "42501", message: "permiso denegado" }).status, 403)
+  assert.equal(
+    mergeFailure({
+      code: "P0002",
+      message: "contacto no encontrado: 11111111-1111-4111-8111-111111111111",
+    }).status,
+    404
+  )
 })
 
 test("busy rows, races and unique conflicts are a 409 that says nothing changed", () => {

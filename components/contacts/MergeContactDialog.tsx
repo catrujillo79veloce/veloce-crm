@@ -12,6 +12,10 @@ import {
   Check,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
+import {
+  identifiersLostInMerge,
+  lostIdentifiersWarning,
+} from "@/lib/contacts/merge-preview"
 import { Avatar } from "@/components/ui"
 import type { Contact } from "@/lib/types"
 
@@ -41,6 +45,11 @@ interface MergeContactDialogProps {
 // that points at the deleted contact, whatever the table.
 const HISTORY_MOVED =
   "mensajes, leads, ventas, notas, etiquetas, tareas, cotizaciones, citas, reservas, órdenes de taller, bicicletas, avisos y campañas"
+
+// Each identifier is kept once: the survivor's, or the removed one's when
+// the survivor has none (lib/contacts/merge-preview.ts).
+const DATA_KEPT =
+  "Sus datos solo llenan lo que le falte al que sobrevive."
 
 const MERGE_FAILED =
   "No se pudo completar la fusión. Recarga la página y revisa los contactos antes de intentar de nuevo."
@@ -111,14 +120,25 @@ export default function MergeContactDialog({
     return () => ctl.abort()
   }, [searchQuery, keeperContact.id])
 
+  const removedName = selected
+    ? `${selected.first_name} ${selected.last_name}`.trim()
+    : ""
+  const keeperName = `${keeperContact.first_name} ${keeperContact.last_name}`.trim()
+  const lostWarning = selected
+    ? lostIdentifiersWarning(
+        identifiersLostInMerge(keeperContact, selected),
+        removedName,
+        keeperName
+      )
+    : null
+
   const handleMerge = async () => {
     if (!selected) return
-    const removed = `${selected.first_name} ${selected.last_name}`.trim()
-    const keeper = `${keeperContact.first_name} ${keeperContact.last_name}`.trim()
     if (
       !confirm(
-        `Vas a fusionar "${removed}" dentro de "${keeper}".\n\n` +
-          `"${removed}" se ELIMINA y todo su historial pasa a "${keeper}": ${HISTORY_MOVED}.\n\n` +
+        `Vas a fusionar "${removedName}" dentro de "${keeperName}".\n\n` +
+          `"${removedName}" se ELIMINA y todo su historial pasa a "${keeperName}": ${HISTORY_MOVED}. ${DATA_KEPT}\n\n` +
+          (lostWarning ? `OJO: ${lostWarning}\n\n` : "") +
           `No se puede deshacer. ¿Continuar?`
       )
     ) {
@@ -180,8 +200,8 @@ export default function MergeContactDialog({
           <span>
             <strong>{keeperContact.first_name} {keeperContact.last_name}</strong>{" "}
             sobrevive. El contacto que elijas se ELIMINA, pero todo su
-            historial pasa al sobreviviente: {HISTORY_MOVED}. No se puede
-            deshacer.
+            historial pasa al sobreviviente: {HISTORY_MOVED}. {DATA_KEPT} No
+            se puede deshacer.
           </span>
         </div>
 
@@ -299,6 +319,15 @@ export default function MergeContactDialog({
                   <p className="text-green-700 text-[10px]">Recibe los datos</p>
                 </div>
               </div>
+              {lostWarning && (
+                <div
+                  role="alert"
+                  className="mt-2 flex gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+                >
+                  <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+                  <span>{lostWarning}</span>
+                </div>
+              )}
             </div>
           )}
 

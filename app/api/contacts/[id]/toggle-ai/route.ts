@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createServerSupabaseClient } from "@/lib/supabase/server"
 import { createAdminClient } from "@/lib/supabase/admin"
-import { switchBotForCustomer } from "@/lib/inbox/bot-switch"
+import { switchBotFollowingMerge } from "@/lib/inbox/bot-switch"
 
 // ---------------------------------------------------------------------------
 // POST /api/contacts/:id/toggle-ai
@@ -10,6 +10,11 @@ import { switchBotForCustomer } from "@/lib/inbox/bot-switch"
 // Manually pause or resume the AI auto-reply for a customer: this contact and
 // any copy with the same WhatsApp phone (lib/inbox/bot-switch.ts).
 // Used by the 🤖 toggle in the inbox conversation header.
+//
+// A contact merged away while the inbox still showed it is switched on the
+// contact it was merged into, and the answer says so (merged_into): the
+// operator wants the bot off for that customer, wherever it now lives.
+// 404 only when the contact is gone and was never merged.
 // ---------------------------------------------------------------------------
 
 export async function POST(
@@ -52,31 +57,24 @@ export async function POST(
       )
     }
 
-    // A contact merged away (or deleted) while the inbox still shows it:
-    // switching "it" would change nothing, so say so instead of "done".
-    const admin = createAdminClient()
-    const { data: contact, error: lookupError } = await admin
-      .from("crm_contacts")
-      .select("id")
-      .eq("id", params.id)
-      .maybeSingle()
-    if (lookupError && lookupError.code !== "22P02") {
-      console.error("[Toggle AI] Contact lookup failed:", lookupError)
-      return NextResponse.json(
-        { success: false, error: "Error interno" },
-        { status: 500 }
-      )
-    }
-    if (!contact) {
-      return NextResponse.json(
-        { success: false, error: "Contacto no encontrado" },
-        { status: 404 }
-      )
+    const outcome = await switchBotFollowingMerge(createAdminClient(), params.id, enabled)
+    if (!outcome.ok) {
+      return outcome.reason === "not_found"
+        ? NextResponse.json(
+            { success: false, error: "Contacto no encontrado" },
+            { status: 404 }
+          )
+        : NextResponse.json(
+            { success: false, error: "Error interno" },
+            { status: 500 }
+          )
     }
 
-    await switchBotForCustomer(admin, params.id, enabled)
-
-    return NextResponse.json({ success: true, ai_enabled: enabled })
+    return NextResponse.json({
+      success: true,
+      ai_enabled: enabled,
+      ...(outcome.mergedInto ? { merged_into: outcome.mergedInto } : {}),
+    })
   } catch (error) {
     console.error("[Toggle AI] Unexpected:", error)
     return NextResponse.json(

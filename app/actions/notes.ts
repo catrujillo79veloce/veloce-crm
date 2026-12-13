@@ -2,6 +2,8 @@
 
 import { revalidatePath } from "next/cache"
 import { createServerSupabaseClient } from "@/lib/supabase/server"
+import { isForeignKeyViolation } from "@/lib/contacts/identity"
+import { goneContactMessage } from "@/lib/contacts/merged-into"
 import type { Note } from "@/lib/types"
 
 export async function getNotes(params: {
@@ -92,7 +94,13 @@ export async function createNote(formData: {
 
   if (error) {
     console.error("Error creating note:", error)
-    return { success: false, error: error.message }
+    // 23503 on a contact merged into another copy (or deleted) while its
+    // page was open: say so, in Spanish, instead of Postgres's text.
+    const gone =
+      formData.contact_id && isForeignKeyViolation(error)
+        ? await goneContactMessage(supabase, formData.contact_id)
+        : null
+    return { success: false, error: gone ?? "No se pudo guardar la nota. Intenta de nuevo." }
   }
 
   if (formData.contact_id) revalidatePath(`/contacts/${formData.contact_id}`)

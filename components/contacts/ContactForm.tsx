@@ -18,6 +18,7 @@ import { useToast } from "@/components/ui/Toast"
 import { useI18n } from "@/lib/i18n/config"
 import { CONTACT_SOURCES, CYCLING_EXPERIENCES } from "@/lib/constants"
 import { createContact, updateContact } from "@/app/actions/contacts"
+import { editableContact } from "@/lib/contacts/contact-form"
 import type { Contact, ContactSource, ContactStatus } from "@/lib/types"
 
 // -------------------------------------------------------------------
@@ -76,14 +77,20 @@ export function ContactForm({ contact, mode }: ContactFormProps) {
     contact?.status ?? "active"
   )
 
+  // The contact as the fields above loaded it, frozen with them: saving
+  // writes only what the user changed against it, so whatever changed the
+  // contact meanwhile (a merge, the bot, a teammate) is not undone.
+  const [original] = useState(() => (contact ? editableContact(contact) : null))
+
   // Validation
   const [errors, setErrors] = useState<Record<string, string>>({})
 
-  // A save refused because of another contact (same WhatsApp, or this one
-  // was merged into it): stays on screen with a link to that contact.
+  // A save the server refused (another contact has that WhatsApp, this one
+  // was merged into another, someone changed it meanwhile): stays on screen,
+  // with a link to the other contact when there is one.
   const [conflict, setConflict] = useState<{
     message: string
-    contactId: string
+    contactId?: string
   } | null>(null)
 
   function validate(): boolean {
@@ -138,21 +145,17 @@ export function ContactForm({ contact, mode }: ContactFormProps) {
         } else {
           const message = result.error ?? "Error al crear contacto"
           toast("error", message)
-          if (result.existingContactId) {
-            setConflict({ message, contactId: result.existingContactId })
-          }
+          setConflict({ message, contactId: result.existingContactId })
         }
       } else {
-        const result = await updateContact(contact!.id, formData)
+        const result = await updateContact(contact!.id, formData, original!)
         if (result.success) {
           toast("success", "Contacto actualizado")
           router.push(`/contacts/${contact!.id}`)
         } else {
           const message = result.error ?? "Error al actualizar contacto"
           toast("error", message)
-          if (result.existingContactId) {
-            setConflict({ message, contactId: result.existingContactId })
-          }
+          setConflict({ message, contactId: result.existingContactId })
         }
       }
     })
@@ -307,12 +310,14 @@ export function ContactForm({ contact, mode }: ContactFormProps) {
                 <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" />
                 <div className="space-y-1">
                   <p>{conflict.message}</p>
-                  <Link
-                    href={`/contacts/${conflict.contactId}`}
-                    className="font-medium text-amber-900 underline hover:text-amber-950"
-                  >
-                    Abrir ese contacto
-                  </Link>
+                  {conflict.contactId && (
+                    <Link
+                      href={`/contacts/${conflict.contactId}`}
+                      className="font-medium text-amber-900 underline hover:text-amber-950"
+                    >
+                      Abrir ese contacto
+                    </Link>
+                  )}
                 </div>
               </div>
             )}

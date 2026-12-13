@@ -2,6 +2,8 @@
 
 import { revalidatePath } from "next/cache"
 import { createServerSupabaseClient } from "@/lib/supabase/server"
+import { isForeignKeyViolation } from "@/lib/contacts/identity"
+import { goneContactMessage } from "@/lib/contacts/merged-into"
 import type { Tag } from "@/lib/types"
 
 export async function getTags(): Promise<Tag[]> {
@@ -76,7 +78,15 @@ export async function tagContact(
       return { success: true }
     }
     console.error("Error tagging contact:", error)
-    return { success: false, error: error.message }
+    // 23503 on a contact merged into another copy (or deleted) while its
+    // page was open: say so, in Spanish, instead of Postgres's text.
+    const gone = isForeignKeyViolation(error)
+      ? await goneContactMessage(supabase, contactId)
+      : null
+    return {
+      success: false,
+      error: gone ?? "No se pudo agregar la etiqueta. Recarga la página e intenta de nuevo.",
+    }
   }
 
   revalidatePath(`/contacts/${contactId}`)

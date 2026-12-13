@@ -63,10 +63,12 @@ export function mergeFailure(err: DbError | null | undefined): MergeFailure {
         "Uno de los contactos está ocupado en este momento (quizá llegó un mensaje). No se cambió nada; intenta de nuevo en unos segundos.",
     }
   }
-  // Raised by the function itself (plpgsql "raise exception": P0001, or
-  // P0002 no_data_found): read its wording. Any other code is a real
+  // Raised by the function itself, so its wording counts: plpgsql's default
+  // P0001, and the codes migration 008 gives its own errors (22023
+  // invalid_parameter_value for "consigo mismo" / missing ids, P0002
+  // no_data_found for a contact that is gone). Any other code is a real
   // database error, whatever its text says.
-  const raised = code === "" || code === "P0001" || code === "P0002"
+  const raised = code === "" || code === "P0001" || code === "P0002" || code === "22023"
   if (raised && /consigo mismo|mismo contacto|same contact|distinct|distint/i.test(text)) {
     return { status: 400, error: "No puedes fusionar un contacto consigo mismo." }
   }
@@ -76,6 +78,9 @@ export function mergeFailure(err: DbError | null | undefined): MergeFailure {
       error:
         "Uno de los dos contactos ya no existe (quizá ya se fusionó). Recarga la página. No se cambió nada.",
     }
+  }
+  if (code === "22023") {
+    return { status: 400, error: "Uno de los contactos no es válido. No se cambió nada." }
   }
   return {
     status: 500,

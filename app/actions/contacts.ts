@@ -2,13 +2,16 @@
 
 import { createServerSupabaseClient } from "@/lib/supabase/server"
 import { revalidatePath } from "next/cache"
-import { normalizePhone } from "@/lib/utils"
-import { isUniqueViolation } from "@/lib/contacts/identity"
+import { isForeignKeyViolation } from "@/lib/contacts/identity"
+import { goneContactMessage } from "@/lib/contacts/merged-into"
 import {
-  findContactWithWhatsApp,
-  whatsappTakenMessage,
-} from "@/lib/contacts/form-conflicts"
-import { mergedInto } from "@/lib/contacts/merged-into"
+  insertContact,
+  saveContactEdit,
+  setContactStatus,
+  type SaveContactResult,
+  type StatusResult,
+} from "@/lib/contacts/save-contact"
+import type { ContactFormData, EditableContact } from "@/lib/contacts/contact-form"
 import type {
   Contact,
   ContactSource,
@@ -168,126 +171,13 @@ export async function getContact(id: string): Promise<Contact | null> {
 // createContact
 // ---------------------------------------------------------------------------
 
-interface ContactFormData {
-  first_name: string
-  last_name: string
-  email?: string
-  phone?: string
-  whatsapp_phone?: string
-  source: ContactSource
-  city?: string
-  neighborhood?: string
-  cycling_experience?: string
-  bike_type?: string
-  interests?: string
-  notes?: string
-  status?: ContactStatus
-  assigned_to?: string
-}
-
-export interface SaveContactResult {
-  success: boolean
-  id?: string
-  error?: string
-  /**
-   * The other contact the error is about (the one that already has that
-   * WhatsApp, or the one this contact was merged into): the form links to it.
-   */
-  existingContactId?: string
-}
-
-type ServerClient = ReturnType<typeof createServerSupabaseClient>
-
-/**
- * Saving hit a unique index of crm_contacts. The form only writes
- * whatsapp_phone among the unique identifiers, so it names the contact that
- * already has that WhatsApp; never Postgres's text.
- */
-async function alreadyExistsResult(
-  supabase: ServerClient,
-  whatsappPhone: unknown,
-  excludeId?: string
-): Promise<SaveContactResult> {
-  if (typeof whatsappPhone !== "string" || !whatsappPhone) {
-    return {
-      success: false,
-      error: "Ya existe otro contacto con esos datos (búscalo en Contactos o fusiónalos).",
-    }
-  }
-  const existing = await findContactWithWhatsApp(supabase, whatsappPhone, excludeId)
-  return {
-    success: false,
-    error: whatsappTakenMessage(existing),
-    existingContactId: existing?.id,
-  }
-}
-
-/** Any other failed save, in Spanish (the raw error is logged by the caller). */
-function saveFailedMessage(
-  error: { code?: string; message?: string },
-  fallback: string
-): string {
-  if (error.code === "42501" || /row-level security/i.test(error.message ?? "")) {
-    return "No tienes permiso para guardar contactos."
-  }
-  return `${fallback} Intenta de nuevo.`
-}
-
 export async function createContact(
   formData: ContactFormData
 ): Promise<SaveContactResult> {
-  // Validation
-  if (!formData.first_name?.trim()) {
-    return { success: false, error: "El nombre es obligatorio" }
-  }
-
-  if (formData.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email)) {
-    return { success: false, error: "El formato de correo no es valido" }
-  }
-
   const supabase = createServerSupabaseClient()
 
-  const insertData: Record<string, unknown> = {
-    first_name: formData.first_name.trim(),
-    last_name: formData.last_name.trim(),
-    source: formData.source || "manual",
-    city: formData.city?.trim() || "Medellin",
-    status: formData.status || "active",
-  }
-
-  if (formData.email) insertData.email = formData.email.trim().toLowerCase()
-  if (formData.phone) insertData.phone = normalizePhone(formData.phone)
-  if (formData.whatsapp_phone)
-    insertData.whatsapp_phone = normalizePhone(formData.whatsapp_phone)
-  if (formData.neighborhood)
-    insertData.neighborhood = formData.neighborhood.trim()
-  if (formData.cycling_experience)
-    insertData.cycling_experience = formData.cycling_experience
-  if (formData.bike_type) insertData.bike_type = formData.bike_type.trim()
-  if (formData.interests) {
-    insertData.interests = formData.interests
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean)
-  }
-  if (formData.assigned_to) insertData.assigned_to = formData.assigned_to
-
-  const { data, error } = await supabase
-    .from("crm_contacts")
-    .insert(insertData)
-    .select("id")
-    .single()
-
-  if (error) {
-    console.error("createContact error:", error)
-    if (isUniqueViolation(error)) {
-      return alreadyExistsResult(supabase, insertData.whatsapp_phone)
-    }
-    return {
-      success: false,
-      error: saveFailedMessage(error, "No se pudo crear el contacto."),
-    }
-  }
+  const result = await insertContact(supabase, formData)
+  if (!result.success || !result.id) return result
 
   // If there are notes, create a note record
   if (formData.notes?.trim()) {
@@ -301,7 +191,7 @@ export async function createContact(
 
       if (member) {
         await supabase.from("crm_notes").insert({
-          contact_id: data.id,
+          contact_id: result.id,
           body: formData.notes.trim(),
           created_by: member.id,
         })
@@ -310,84 +200,30 @@ export async function createContact(
   }
 
   revalidatePath("/contacts")
-  return { success: true, id: data.id }
+  return { success: true, id: result.id }
 }
 
 // ---------------------------------------------------------------------------
 // updateContact
 // ---------------------------------------------------------------------------
 
+/**
+ * `original` is the contact as the form loaded it (editableContact): only the
+ * fields the user changed are written, and only while they still hold those
+ * values (lib/contacts/save-contact.ts).
+ */
 export async function updateContact(
   id: string,
-  formData: ContactFormData
+  formData: ContactFormData,
+  original: EditableContact
 ): Promise<SaveContactResult> {
-  if (!formData.first_name?.trim()) {
-    return { success: false, error: "El nombre es obligatorio" }
-  }
-
-  if (formData.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email)) {
-    return { success: false, error: "El formato de correo no es valido" }
-  }
-
   const supabase = createServerSupabaseClient()
-
-  const updateData: Record<string, unknown> = {
-    first_name: formData.first_name.trim(),
-    last_name: formData.last_name.trim(),
-    source: formData.source,
-    city: formData.city?.trim() || "Medellin",
-    email: formData.email?.trim().toLowerCase() || null,
-    phone: formData.phone ? normalizePhone(formData.phone) : null,
-    whatsapp_phone: formData.whatsapp_phone
-      ? normalizePhone(formData.whatsapp_phone)
-      : null,
-    neighborhood: formData.neighborhood?.trim() || null,
-    cycling_experience: formData.cycling_experience || null,
-    bike_type: formData.bike_type?.trim() || null,
-    interests: formData.interests
-      ? formData.interests
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean)
-      : [],
-    status: formData.status || "active",
-    assigned_to: formData.assigned_to || null,
-    updated_at: new Date().toISOString(),
+  const result = await saveContactEdit(supabase, id, formData, original)
+  if (result.success) {
+    revalidatePath(`/contacts/${id}`)
+    revalidatePath("/contacts")
   }
-
-  const { data: updated, error } = await supabase
-    .from("crm_contacts")
-    .update(updateData)
-    .eq("id", id)
-    .select("id")
-
-  if (error) {
-    console.error("updateContact error:", error)
-    if (isUniqueViolation(error)) {
-      return alreadyExistsResult(supabase, updateData.whatsapp_phone, id)
-    }
-    return {
-      success: false,
-      error: saveFailedMessage(error, "No se pudieron guardar los cambios."),
-    }
-  }
-
-  if (!updated || updated.length === 0) {
-    // Nothing matched: the contact is gone, most likely merged into another
-    // copy of the customer while the form was open.
-    const keeper = await mergedInto(supabase, id)
-    return {
-      success: false,
-      error: keeper
-        ? "Este contacto se fusionó con otro mientras lo editabas y los cambios no se guardaron. Abre el otro contacto y vuelve a hacerlos."
-        : "Este contacto ya no existe; los cambios no se guardaron.",
-      existingContactId: keeper ?? undefined,
-    }
-  }
-
-  revalidatePath(`/contacts/${id}`)
-  revalidatePath("/contacts")
-  return { success: true }
+  return result
 }
 
 // ---------------------------------------------------------------------------
@@ -576,7 +412,15 @@ export async function createNote(
 
   if (error) {
     console.error("createNote error:", error)
-    return { success: false, error: error.message }
+    // 23503: the contact was merged into another copy (or deleted) while its
+    // page was open.
+    const gone = isForeignKeyViolation(error)
+      ? await goneContactMessage(supabase, contactId)
+      : null
+    return {
+      success: false,
+      error: gone ?? "No se pudo guardar la nota. Intenta de nuevo.",
+    }
   }
 
   revalidatePath(`/contacts/${contactId}`)
@@ -631,25 +475,23 @@ export async function getTeamMembers() {
 // updateContactStatus - quick status change (without full form)
 // ---------------------------------------------------------------------------
 
+/**
+ * On a contact merged away while its page was open, "No contactar" goes to
+ * the contact that kept the customer (appliedTo); other statuses are refused
+ * (lib/contacts/save-contact.ts).
+ */
 export async function updateContactStatus(
   id: string,
   status: ContactStatus
-): Promise<{ success: boolean; error?: string }> {
+): Promise<StatusResult> {
   const supabase = createServerSupabaseClient()
+  const result = await setContactStatus(supabase, id, status)
 
-  const { error } = await supabase
-    .from("crm_contacts")
-    .update({ status, updated_at: new Date().toISOString() })
-    .eq("id", id)
-
-  if (error) {
-    console.error("updateContactStatus error:", error)
-    return { success: false, error: error.message }
+  if (result.success) {
+    revalidatePath(`/contacts/${result.appliedTo ?? id}`)
+    revalidatePath("/contacts")
   }
-
-  revalidatePath(`/contacts/${id}`)
-  revalidatePath("/contacts")
-  return { success: true }
+  return result
 }
 
 // ---------------------------------------------------------------------------
