@@ -16,7 +16,6 @@ import {
   normalizeMessengerReferral,
 } from "@/lib/integrations/instagram"
 import { downloadAndStore } from "@/lib/integrations/media-storage"
-import { normalizePhone } from "@/lib/utils"
 import { generateAgentResponse } from "@/lib/ai/veloce-agent"
 import { detectHotMessage, sendHotAlert } from "@/lib/ai/hot-detector"
 import { notifyAdminOfNewMessage, alertAdminSystemFailure } from "@/lib/ai/notify-admin"
@@ -33,6 +32,14 @@ import {
 import { classifyIntent } from "@/lib/ai/classify-intent"
 import { isLatestInbound, transcribeOutboundAudios } from "@/lib/ai/reply-guards"
 import { applyIntentTag } from "@/lib/ai/apply-intent-tag"
+import { dbErrorSummary, describeDbError } from "@/lib/contacts/identity"
+import {
+  findContactBySocialId,
+  findOrCreateContact,
+  saveInboundInteraction,
+} from "@/lib/contacts/ingest"
+import { saveLeadAdSubmission } from "@/lib/contacts/lead-ads"
+import { sendLostMessageAlert, type LostMessage } from "@/lib/contacts/loss-alert"
 
 // Allow up to 60s for AI response generation + Facebook send
 export const maxDuration = 60
@@ -163,55 +170,75 @@ async function processMessengerMessages(body: any) {
           continue
         }
 
-        // --- Upsert contact by facebook_id ---
-        let contactId: string
+        // --- Find or create the contact by facebook_id ---
+        // Two runs for a new customer (a retry, two messages at once) both
+        // try to create the contact: the one that loses (23505) uses the
+        // contact the other created (see lib/contacts/ingest).
+        const findContact = () => findContactBySocialId(supabase, "facebook_id", senderId)
+        const resolved = await findOrCreateContact({
+          label: "Messenger",
+          find: findContact,
+          create: async () =>
+            await supabase
+              .from("crm_contacts")
+              .insert({
+                first_name: "Facebook",
+                last_name: `User ${senderId.slice(-6)}`,
+                facebook_id: senderId,
+                source: "facebook_lead_ads",
+                source_detail: referral
+                  ? `Pauta: ${referral.headline ?? referral.source_id ?? "Click-to-Messenger"}`
+                  : "messenger",
+                utm_source: referral ? "meta_ctm" : null,
+                city: "Medellin",
+                status: "active",
+                interests: [],
+              })
+              .select("id")
+              .single(),
+        })
 
-        const { data: existingContact } = await supabase
-          .from("crm_contacts")
-          .select("id, utm_source")
-          .eq("facebook_id", senderId)
-          .limit(1)
+        // A message that cannot be saved is gone (the webhook answers 200):
+        // the alert says which customer and what they wrote.
+        const reportLoss = (stage: LostMessage["stage"], error: LostMessage["error"]) =>
+          background.push(
+            sendLostMessageAlert({
+              channel: "messenger",
+              stage,
+              customerId: senderId,
+              text,
+              mediaKind: media?.kind,
+              error,
+            })
+          )
 
-        if (existingContact && existingContact.length > 0) {
-          contactId = existingContact[0].id
+        if (!resolved.ok) {
+          console.error(
+            "[Messenger] MESSAGE LOST — contact could not be saved:",
+            describeDbError(resolved.error)
+          )
+          reportLoss("contact", resolved.error)
+          continue
+        }
+
+        // The contact found or created. The message may still end up on
+        // another one (see the save below): after saving, `contactId` is that.
+        const foundContactId = resolved.id
+        if (resolved.existing) {
           const contactUpdate: Record<string, unknown> = {
             updated_at: new Date().toISOString(),
           }
           // Late attribution: the contact existed before clicking the ad
-          if (referral && !existingContact[0].utm_source) {
+          if (referral && !resolved.existing.utm_source) {
             contactUpdate.source_detail = `Pauta: ${referral.headline ?? referral.source_id ?? "Click-to-Messenger"}`
             contactUpdate.utm_source = "meta_ctm"
           }
           await supabase
             .from("crm_contacts")
             .update(contactUpdate)
-            .eq("id", contactId)
+            .eq("id", foundContactId)
         } else {
-          const { data: newContact, error: contactError } = await supabase
-            .from("crm_contacts")
-            .insert({
-              first_name: "Facebook",
-              last_name: `User ${senderId.slice(-6)}`,
-              facebook_id: senderId,
-              source: "facebook_lead_ads",
-              source_detail: referral
-                ? `Pauta: ${referral.headline ?? referral.source_id ?? "Click-to-Messenger"}`
-                : "messenger",
-              utm_source: referral ? "meta_ctm" : null,
-              city: "Medellin",
-              status: "active",
-              interests: [],
-            })
-            .select("id")
-            .single()
-
-          if (contactError || !newContact) {
-            console.error("[Messenger] Contact creation failed:", contactError)
-            continue
-          }
-
-          contactId = newContact.id
-          console.log("[Messenger] New contact:", contactId)
+          console.log("[Messenger] New contact:", foundContactId)
         }
 
         // --- Media: download → store → transcribe/caption ---
@@ -226,7 +253,7 @@ async function processMessengerMessages(body: any) {
             const stored = await downloadAndStore({
               supabase,
               metaUrl: media.url,
-              contactId,
+              contactId: foundContactId,
               kind: media.kind,
               mime: media.mime,
             })
@@ -255,10 +282,12 @@ async function processMessengerMessages(body: any) {
         }
 
         // --- Save inbound ---
-        const { error: inboundInsertError } = await supabase
-          .from("crm_interactions")
-          .insert({
-            contact_id: contactId,
+        // If a merge of duplicate contacts deleted this contact meanwhile
+        // (23503), the message goes to the contact that kept the Facebook id.
+        const saved = await saveInboundInteraction(
+          supabase,
+          {
+            contact_id: foundContactId,
             type: "facebook_message",
             direction: "inbound",
             body: text,
@@ -275,28 +304,28 @@ async function processMessengerMessages(body: any) {
             vision_caption: visionCaption,
             media_caption: media?.title ?? null,
             occurred_at: new Date(timestamp).toISOString(),
-          })
-        if (inboundInsertError) {
-          // 23505 = unique index on channel_message_id (a concurrent Meta
-          // retry already owns this message). Anything else means the
-          // customer's message was lost and must not be logged as a duplicate.
-          if (inboundInsertError.code === "23505") {
-            console.log("[Messenger] Duplicate webhook suppressed:", messageId)
-          } else {
-            console.error(
-              "[Messenger] MESSAGE LOST — insert failed:",
-              inboundInsertError.code,
-              inboundInsertError.message
-            )
-            background.push(
-              alertAdminSystemFailure(
-                "Mensaje perdido al guardar",
-                `No se pudo guardar un mensaje de Messenger (${inboundInsertError.code ?? "sin código"}: ${inboundInsertError.message}). Revísalo manualmente en Facebook.`
-              ).catch((e) => console.error("[Messenger] Loss alert failed:", e))
-            )
+          },
+          {
+            label: "Messenger",
+            refindContact: async () => (await findContact())?.id ?? null,
           }
+        )
+        // "duplicate" = unique index on channel_message_id (a concurrent Meta
+        // retry already owns this message). "lost" means the customer's
+        // message was lost and must not be logged as a duplicate.
+        if (saved.status === "duplicate") {
+          console.log("[Messenger] Duplicate webhook suppressed:", messageId)
           continue
         }
+        if (saved.status === "lost") {
+          console.error("[Messenger] MESSAGE LOST — insert failed:", describeDbError(saved.error))
+          reportLoss("message", saved.error)
+          continue
+        }
+        // The contact the message was saved on: the one found above, or the
+        // one that kept the Facebook id if a merge deleted it meanwhile.
+        // Everything below (alerts, tags, the bot's checks) works on this one.
+        const contactId = saved.contactId
 
         // Referral-only event (ad click, no text/media): the pauta is already
         // attached to the contact + thread — nothing for alerts or the bot to do.
@@ -523,7 +552,7 @@ async function processMessengerMessages(body: any) {
 }
 
 // ---------------------------------------------------------------------------
-// Lead Ads processing (unchanged)
+// Lead Ads processing
 // ---------------------------------------------------------------------------
 
 async function processLeadgenEvents(body: any) {
@@ -535,110 +564,54 @@ async function processLeadgenEvents(body: any) {
 
   for (const event of events) {
     try {
+      // Meta can deliver the same lead more than once (a slow answer, a
+      // double subscription). The lead id is saved on its interaction
+      // (channel_message_id): a lead already handled is not turned into a
+      // second lead.
+      const { data: seen } = await supabase
+        .from("crm_interactions")
+        .select("id")
+        .eq("channel_message_id", event.leadgenId)
+        .limit(1)
+      if (seen && seen.length > 0) {
+        console.log("[Facebook] Lead already processed:", event.leadgenId)
+        continue
+      }
+
       const leadData = await fetchLeadData(event.leadgenId)
       if (!leadData) {
         console.error("[Facebook] Could not fetch lead data for:", event.leadgenId)
         continue
       }
 
-      // NOTE: Lead Ads payload does NOT include the user's Messenger PSID,
-      // so we cannot set facebook_id here. Setting pageId would corrupt
-      // Messenger lookups (every lead would share the page's id).
-      const contactInsert: Record<string, unknown> = {
-        first_name: leadData.first_name || "Facebook",
-        last_name: leadData.last_name || "Lead",
-        source: "facebook_lead_ads",
-        source_detail: `form:${event.formId}`,
-        city: leadData.city || "Medellin",
-        status: "active",
-        interests: [],
-      }
-
-      if (leadData.email) {
-        contactInsert.email = leadData.email.toLowerCase().trim()
-      }
-      if (leadData.phone) {
-        contactInsert.phone = normalizePhone(leadData.phone)
-        contactInsert.whatsapp_phone = normalizePhone(leadData.phone)
-      }
-
-      const { data: contact, error: contactError } = await supabase
-        .from("crm_contacts")
-        .insert(contactInsert)
-        .select("id")
-        .single()
-
-      if (contactError || !contact) {
-        console.error("[Facebook] Contact creation failed:", contactError)
+      // Contact, interaction (which claims the lead id) and lead: see
+      // lib/contacts/lead-ads. Two deliveries of one lead give one lead.
+      const result = await saveLeadAdSubmission(supabase, {
+        event,
+        lead: leadData,
+        pickMember: () => getNextRoundRobinMember(supabase),
+      })
+      if (result.status === "duplicate") {
+        console.log("[Facebook] Lead already processed (concurrent delivery):", event.leadgenId)
         continue
       }
-
-      const assignedTo = await getNextRoundRobinMember(supabase)
-
-      const { data: maxPosData } = await supabase
-        .from("crm_leads")
-        .select("position")
-        .eq("status", "new")
-        .order("position", { ascending: false })
-        .limit(1)
-
-      const nextPosition =
-        maxPosData && maxPosData.length > 0
-          ? maxPosData[0].position + 1
-          : 0
-
-      const { error: leadError } = await supabase.from("crm_leads").insert({
-        contact_id: contact.id,
-        title: `Facebook Lead - ${leadData.name || leadData.email || "Sin nombre"}`,
-        status: "new",
-        priority: "medium",
-        source: "facebook_lead_ads",
-        source_detail: `form:${event.formId}`,
-        assigned_to: assignedTo,
-        position: nextPosition,
-        score: 0,
-      })
-
-      if (leadError) {
-        console.error("[Facebook] Lead creation failed:", leadError)
+      if (result.status === "lost") {
+        // The webhook answers 200 whatever happens: Meta will not resend it.
+        console.error(
+          "[Facebook] LEAD LOST — contact could not be saved:",
+          describeDbError(result.error)
+        )
+        await alertAdminSystemFailure(
+          "Lead de Facebook perdido",
+          `No se guardó el formulario de Facebook de ${leadData.name || leadData.email || leadData.phone || "una persona sin nombre"} (${dbErrorSummary(result.error)}). Búscalo en los clientes potenciales de ese formulario en Meta.`,
+          { subject: event.leadgenId }
+        ).catch((e) => console.error("[Facebook] Loss alert failed:", e))
+        continue
       }
-
-      if (assignedTo) {
-        await supabase
-          .from("crm_contacts")
-          .update({ assigned_to: assignedTo })
-          .eq("id", contact.id)
+      if (result.existing) {
+        console.log("[Facebook] Lead for an existing contact:", result.contactId)
       }
-
-      const { error: interactionError } = await supabase
-        .from("crm_interactions")
-        .insert({
-          contact_id: contact.id,
-          type: "website_form",
-          direction: "inbound",
-          subject: "Facebook Lead Ad Submission",
-          body: JSON.stringify({
-            source: "facebook_lead_ads",
-            form_id: event.formId,
-            lead_data: leadData.custom_fields,
-          }),
-          channel_message_id: event.leadgenId,
-          channel_metadata: {
-            platform: "facebook",
-            page_id: event.pageId,
-            form_id: event.formId,
-            leadgen_id: event.leadgenId,
-          },
-          occurred_at: event.createdTime
-            ? new Date(event.createdTime * 1000).toISOString()
-            : new Date().toISOString(),
-        })
-
-      if (interactionError) {
-        console.error("[Facebook] Interaction creation failed:", interactionError)
-      }
-
-      console.log("[Facebook] Lead processed:", contact.id, leadData.name)
+      console.log("[Facebook] Lead processed:", result.contactId, leadData.name)
     } catch (error) {
       console.error("[Facebook] Event processing error:", error)
     }

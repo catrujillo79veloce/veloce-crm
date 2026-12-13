@@ -24,11 +24,14 @@ import {
 import { formatReplyForChannel } from "@/lib/ai/format-reply"
 import { isWhatsAppUserId, normalizePhone } from "@/lib/utils"
 import { historyWithAppGreeting } from "@/lib/whatsapp/app-greeting"
+import { hiddenNumberName } from "@/lib/whatsapp/contact-address"
+import { describeDbError } from "@/lib/contacts/identity"
 import {
-  findWhatsAppContact,
-  hiddenNumberName,
-  newWhatsAppContact,
-} from "@/lib/whatsapp/contact-address"
+  findOrCreateWhatsAppContact,
+  refindWhatsAppContact,
+  saveInboundInteraction,
+} from "@/lib/contacts/ingest"
+import { sendLostMessageAlert, type LostMessage } from "@/lib/contacts/loss-alert"
 import { generateAgentResponse } from "@/lib/ai/veloce-agent"
 import { detectHotMessage, sendHotAlert } from "@/lib/ai/hot-detector"
 import { notifyAdminOfNewMessage, alertAdminSystemFailure } from "@/lib/ai/notify-admin"
@@ -112,42 +115,45 @@ export async function processWhatsAppMessages(
         if (handled) continue
       }
 
-      // --- Upsert contact ---
-      let contactId: string
-
-      const existingContactId = await findWhatsAppContact(supabase, normalizedPhone)
-
-      if (existingContactId) {
-        contactId = existingContactId
-        await supabase
-          .from("crm_contacts")
-          .update({ updated_at: new Date().toISOString() })
-          .eq("id", contactId)
-      } else {
-        const { data: newContact, error: contactError } = await supabase
-          .from("crm_contacts")
-          .insert({
-            ...newWhatsAppContact(normalizedPhone, msg.senderName),
-            source: "whatsapp",
-            // Attribution: which ad brought this person in
-            source_detail: msg.referral
-              ? `Pauta: ${msg.referral.headline ?? msg.referral.source_url ?? msg.referral.source_id ?? "Click-to-WhatsApp"}`
-              : null,
-            utm_source: msg.referral ? "meta_ctwa" : null,
-            city: "Medellin",
-            status: "active",
-            interests: [],
+      // --- Find or create the contact ---
+      // A new customer's first messages often arrive together, each in its
+      // own run: the run that loses the race to create the contact uses the
+      // one the other run created (see lib/contacts/ingest). The ad that
+      // brought the customer is recorded either way.
+      // The webhook answers 200 whatever happens, so nobody retries: a
+      // message that cannot be saved has nowhere to go and a person must
+      // answer that customer. The alert says who, what and where.
+      const reportLoss = (stage: LostMessage["stage"], error: LostMessage["error"]) =>
+        background.push(
+          sendLostMessageAlert({
+            channel: "whatsapp",
+            stage,
+            customerId: normalizedPhone,
+            customerName: msg.senderName,
+            text: msg.message || msg.caption,
+            mediaKind: msg.media?.kind,
+            provider: msg.provider,
+            error,
           })
-          .select("id")
-          .single()
+        )
 
-        if (contactError || !newContact) {
-          console.error("[WhatsApp] Contact creation failed:", contactError)
-          continue
-        }
-        contactId = newContact.id
-        console.log("[WhatsApp] New contact:", contactId)
+      const resolved = await findOrCreateWhatsAppContact(supabase, {
+        address: normalizedPhone,
+        senderName: msg.senderName,
+        referral: msg.referral,
+      })
+      if (!resolved.ok) {
+        console.error(
+          "[WhatsApp] MESSAGE LOST — contact could not be saved:",
+          describeDbError(resolved.error)
+        )
+        reportLoss("contact", resolved.error)
+        continue
       }
+      // The contact found or created. The message may still end up on
+      // another one (see the save below): after saving, `contactId` is that.
+      const foundContactId = resolved.id
+      if (!resolved.existing) console.log("[WhatsApp] New contact:", foundContactId)
 
       // --- Save inbound message (with media if present) ---
       const occurredAt = msg.timestamp
@@ -175,7 +181,7 @@ export async function processWhatsAppMessages(
               bearerToken: msg.media.url
                 ? msg.media.bearerToken
                 : process.env.WHATSAPP_ACCESS_TOKEN,
-              contactId,
+              contactId: foundContactId,
               kind: msg.media.kind,
               mime: meta.mime ?? msg.media.mime,
               filename: msg.media.filename,
@@ -204,10 +210,13 @@ export async function processWhatsAppMessages(
         }
       }
 
-      const { error: inboundInsertError } = await supabase
-        .from("crm_interactions")
-        .insert({
-          contact_id: contactId,
+      // A merge of duplicate contacts can delete this contact while the
+      // message is in flight (23503): it is then saved on the contact that
+      // took over this number.
+      const saved = await saveInboundInteraction(
+        supabase,
+        {
+          contact_id: foundContactId,
           type: "whatsapp_message",
           direction: "inbound",
           body: msg.message || msg.caption || "",
@@ -225,31 +234,31 @@ export async function processWhatsAppMessages(
           transcription,
           vision_caption: visionCaption,
           occurred_at: occurredAt,
-        })
-      if (inboundInsertError) {
-        // 23505 = unique violation on channel_message_id: a concurrent Meta
-        // retry already owns this message, so skipping is correct.
-        //
-        // Anything else is a real write failure and the customer's message is
-        // gone. Treating every error as "duplicate" made those losses invisible
-        // — the log even claimed the opposite of what happened.
-        if (inboundInsertError.code === "23505") {
-          console.log("[WhatsApp] Duplicate webhook suppressed:", msg.messageId)
-        } else {
-          console.error(
-            "[WhatsApp] MESSAGE LOST — insert failed:",
-            inboundInsertError.code,
-            inboundInsertError.message
-          )
-          background.push(
-            alertAdminSystemFailure(
-              "Mensaje perdido al guardar",
-              `No se pudo guardar un WhatsApp entrante (${inboundInsertError.code ?? "sin código"}: ${inboundInsertError.message}). Revisa la conversación manualmente — el cliente escribió y el CRM no lo registró.`
-            ).catch((e) => console.error("[WhatsApp] Loss alert failed:", e))
-          )
+        },
+        {
+          label: "WhatsApp",
+          refindContact: () => refindWhatsAppContact(supabase, normalizedPhone),
         }
+      )
+      // "duplicate" = unique violation on channel_message_id: a concurrent
+      // Meta retry already owns this message, so skipping is correct.
+      //
+      // "lost" is a real write failure and the customer's message is gone.
+      // Treating every error as "duplicate" made those losses invisible — the
+      // log even claimed the opposite of what happened.
+      if (saved.status === "duplicate") {
+        console.log("[WhatsApp] Duplicate webhook suppressed:", msg.messageId)
         continue
       }
+      if (saved.status === "lost") {
+        console.error("[WhatsApp] MESSAGE LOST — insert failed:", describeDbError(saved.error))
+        reportLoss("message", saved.error)
+        continue
+      }
+      // The contact the message was saved on: the one found above, or the
+      // one that took over its number if a merge deleted it meanwhile.
+      // Everything below (alerts, tags, the bot's checks) works on this one.
+      const contactId = saved.contactId
 
       console.log("[WhatsApp] Inbound saved for:", contactId)
 
