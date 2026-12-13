@@ -20,6 +20,7 @@ import { pauseAIForContact } from "@/lib/ai/should-reply"
 import type { BusinessAppEcho } from "@/lib/integrations/telnyx"
 import type { createAdminClient } from "@/lib/supabase/admin"
 import { normalizePhone } from "@/lib/utils"
+import { findWhatsAppContacts } from "@/lib/whatsapp/contact-address"
 import {
   AUTO_MAX_SECONDS,
   OPENING_GRACE_SECONDS,
@@ -110,15 +111,13 @@ export async function processBusinessAppEcho(
   return "saved"
 }
 
-/** Contacts with this WhatsApp number, most recently active first. */
-async function contactsFor(supabase: AdminClient, phone: string): Promise<string[]> {
-  const { data } = await supabase
-    .from("crm_contacts")
-    .select("id")
-    .eq("whatsapp_phone", phone)
-    .order("updated_at", { ascending: false })
-    .limit(5)
-  return (data ?? []).map((c) => c.id as string)
+/**
+ * Contacts with this WhatsApp address, most recently active first. The same
+ * lookup as the inbound webhook, so a customer who hides their number
+ * (WhatsApp user id instead of a phone) is found here too.
+ */
+function contactsFor(supabase: AdminClient, phone: string): Promise<string[]> {
+  return findWhatsAppContacts(supabase, phone)
 }
 
 async function isAutomatic(

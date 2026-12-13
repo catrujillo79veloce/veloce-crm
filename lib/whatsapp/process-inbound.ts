@@ -22,8 +22,13 @@ import {
   isAdminPhone,
 } from "@/lib/ai/escalation"
 import { formatReplyForChannel } from "@/lib/ai/format-reply"
-import { normalizePhone } from "@/lib/utils"
+import { isWhatsAppUserId, normalizePhone } from "@/lib/utils"
 import { historyWithAppGreeting } from "@/lib/whatsapp/app-greeting"
+import {
+  findWhatsAppContact,
+  HIDDEN_NUMBER_NAME,
+  newWhatsAppContact,
+} from "@/lib/whatsapp/contact-address"
 import { generateAgentResponse } from "@/lib/ai/veloce-agent"
 import { detectHotMessage, sendHotAlert } from "@/lib/ai/hot-detector"
 import { notifyAdminOfNewMessage, alertAdminSystemFailure } from "@/lib/ai/notify-admin"
@@ -46,6 +51,8 @@ import { classifyIntent } from "@/lib/ai/classify-intent"
 import { replyStillWanted, transcribeOutboundAudios } from "@/lib/ai/reply-guards"
 import { applyIntentTag } from "@/lib/ai/apply-intent-tag"
 import { isOwnPhone } from "@/lib/ai/operators"
+import { sendFailureAlert } from "@/lib/integrations/send-failures"
+import { crmContactUrl } from "@/lib/ai/notify-admin"
 
 // Allow up to 60s for AI response generation + WhatsApp send
 
@@ -104,29 +111,19 @@ export async function processWhatsAppMessages(
       // --- Upsert contact ---
       let contactId: string
 
-      const { data: existingContact } = await supabase
-        .from("crm_contacts")
-        .select("id")
-        .eq("whatsapp_phone", normalizedPhone)
-        .limit(1)
+      const existingContactId = await findWhatsAppContact(supabase, normalizedPhone)
 
-      if (existingContact && existingContact.length > 0) {
-        contactId = existingContact[0].id
+      if (existingContactId) {
+        contactId = existingContactId
         await supabase
           .from("crm_contacts")
           .update({ updated_at: new Date().toISOString() })
           .eq("id", contactId)
       } else {
-        const firstName = msg.senderName?.split(" ")[0] ?? normalizedPhone
-        const lastName = msg.senderName?.split(" ").slice(1).join(" ") ?? ""
-
         const { data: newContact, error: contactError } = await supabase
           .from("crm_contacts")
           .insert({
-            first_name: firstName,
-            last_name: lastName,
-            whatsapp_phone: normalizedPhone,
-            phone: normalizedPhone,
+            ...newWhatsAppContact(normalizedPhone, msg.senderName),
             source: "whatsapp",
             // Attribution: which ad brought this person in
             source_detail: msg.referral
@@ -265,7 +262,11 @@ export async function processWhatsAppMessages(
         mediaType,
       })
       const detection = detectHotMessage(alertText)
-      const contactName = msg.senderName ?? normalizedPhone
+      const contactName =
+        msg.senderName ??
+        (isWhatsAppUserId(normalizedPhone)
+          ? `${HIDDEN_NUMBER_NAME.first_name} ${HIDDEN_NUMBER_NAME.last_name}`
+          : normalizedPhone)
       // Surface the originating ad in admin notifications
       const messageForAlerts = msg.referral
         ? `${alertText}\n📣 Viene de la pauta: ${msg.referral.headline ?? "Click-to-WhatsApp"}`
@@ -319,20 +320,6 @@ export async function processWhatsAppMessages(
       if (!gate.ok) {
         console.log(
           `[WhatsApp] AI skipped for ${contactId} — reason=${gate.reason}`
-        )
-        continue
-      }
-
-      // TEMPORARY — customers WhatsApp shows only by an internal id (16
-      // digits, not a phone number; 8 contacts on 12 Dec 2026). Every send to
-      // them fails (Telnyx 40310), so generating a reply only spent the AI
-      // call and could leave a [CITA] in the agenda and an [ASESOR] alert for
-      // a customer who never got the answer. The team still gets the
-      // new-message alert above. The session working on these ids (branch
-      // claude/quirky-thompson-42768a) removes this once it can answer them.
-      if (normalizedPhone.replace(/\D/g, "").length > 15) {
-        console.log(
-          `[WhatsApp] AI skipped for ${contactId} — reason=invalid_recipient`
         )
         continue
       }
@@ -503,12 +490,13 @@ export async function processWhatsAppMessages(
         console.log("[WhatsApp] AI replied to:", contactId)
       } else {
         console.error("[WhatsApp] Failed to send reply to:", normalizedPhone, sent.error)
-        // Token / permission errors mean the channel is broken — alert, don't
-        // just log (an expired token silently kills every reply otherwise).
-        if ([190, 200, 463, 467].includes(Number(sent.errorCode))) {
+        // A broken channel (expired Meta token, bad Telnyx key, no balance…)
+        // must reach a person — otherwise every reply fails in silence.
+        const failure = sendFailureAlert(sent.errorCode, via.provider)
+        if (failure) {
           await alertAdminSystemFailure(
-            "Envío de WhatsApp fallando",
-            `No se pudo enviar la respuesta del bot: ${sent.error}. Probablemente el token de Meta expiró — renuévalo en Business Manager.`
+            failure.kind,
+            `No se pudo enviar la respuesta del bot a ${contactName} (${crmContactUrl(contactId)}): ${sent.error}. ${failure.hint}`
           )
         }
       }

@@ -17,12 +17,14 @@
 //   WHATSAPP_PROVIDER=telnyx  — makes Telnyx the default for alerts,
 //                               follow-ups and other bot-initiated sends
 //
-// NOTE: written from Telnyx's documentation, before an account existed. The
-// field names are read defensively; the first real webhook should be checked
-// against parseTelnyxWebhook.
+// NOTE: written from Telnyx's documentation, before an account existed, and
+// checked against real webhooks in December 2026 for who wrote (phone, or
+// WhatsApp user id for customers who hide their number). Telnyx's
+// message.received never carries the customer's profile name.
 // ---------------------------------------------------------------------------
 
 import crypto from "node:crypto"
+import { isWhatsAppUserId } from "@/lib/utils"
 import type {
   MessageReferral,
   ParsedWhatsAppMessage,
@@ -35,9 +37,19 @@ const SIGNATURE_TOLERANCE_SECONDS = 5 * 60
 /** DER prefix that turns a raw 32-byte Ed25519 key into an SPKI public key. */
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex")
 
-function toE164(phone: string): string {
-  const digits = phone.replace(/\D/g, "")
+/**
+ * A WhatsApp address as Telnyx takes it: a phone in E.164, or the customer's
+ * WhatsApp user id untouched (customers who hide their number).
+ */
+function toE164(address: string): string {
+  if (isWhatsAppUserId(address)) return address.trim()
+  const digits = address.replace(/\D/g, "")
   return digits ? `+${digits}` : ""
+}
+
+/** A phone in E.164 (optional "+", up to 15 digits) and nothing else. */
+function isE164(raw: string): boolean {
+  return /^\+?[1-9]\d{6,14}$/.test(raw.trim())
 }
 
 // ---------------------------------------------------------------------------
@@ -52,7 +64,11 @@ async function sendTelnyx(
   const from = process.env.TELNYX_WHATSAPP_NUMBER
   if (!apiKey || !from) {
     console.error("[Telnyx] Missing TELNYX_API_KEY or TELNYX_WHATSAPP_NUMBER")
-    return { ok: false, error: "Credenciales de Telnyx no configuradas" }
+    return {
+      ok: false,
+      error: "Credenciales de Telnyx no configuradas",
+      errorCode: "missing_credentials",
+    }
   }
 
   try {
@@ -91,13 +107,16 @@ async function sendTelnyx(
   }
 }
 
-function parseTelnyxError(
+export function parseTelnyxError(
   raw: string,
   status: number
 ): { error: string; errorCode?: number | string } {
+  // Without a code in the body the HTTP status still says something (a 401
+  // is a bad key), so it becomes the code: send-failures.ts reads it.
+  const statusCode = `http_${status}`
   try {
     const first = JSON.parse(raw)?.errors?.[0]
-    const code = first?.code
+    const code = first?.code ?? statusCode
     const detail: string = first?.detail ?? first?.title ?? ""
     if (/24.?hour|window|re-?engagement/i.test(detail)) {
       return {
@@ -110,7 +129,79 @@ function parseTelnyxError(
   } catch {
     // fall through
   }
-  return { error: `HTTP ${status} desde Telnyx` }
+  return { errorCode: statusCode, error: `HTTP ${status} desde Telnyx` }
+}
+
+// ---------------------------------------------------------------------------
+// Health check (for /api/health)
+// ---------------------------------------------------------------------------
+
+type FetchLike = (url: string, init?: RequestInit) => Promise<Response>
+
+/**
+ * Live check of what every reply on the 305 depends on: a working key,
+ * money in the account and an enabled messaging profile. Reports status
+ * only, never a secret.
+ */
+export async function checkTelnyxHealth(
+  fetchImpl: FetchLike = fetch
+): Promise<Record<string, string>> {
+  const checks: Record<string, string> = {}
+  const apiKey = process.env.TELNYX_API_KEY
+  if (!apiKey) {
+    checks["TELNYX_TEST"] = "FAIL: falta TELNYX_API_KEY"
+    return checks
+  }
+  const headers = { Authorization: `Bearer ${apiKey}` }
+
+  // Key + balance in one call: a bad key fails here, an empty account shows.
+  try {
+    const res = await fetchImpl(`${API_BASE}/balance`, { headers })
+    const raw = await res.text()
+    if (!res.ok) {
+      const { errorCode, error } = parseTelnyxError(raw, res.status)
+      checks["TELNYX_TEST"] = `FAIL: ${error}${errorCode ? ` (${errorCode})` : ""}`
+    } else {
+      const data = JSON.parse(raw)?.data ?? {}
+      const available = Number(data.available_credit ?? data.balance)
+      const currency = String(data.currency ?? "")
+      checks["TELNYX_TEST"] = "OK"
+      checks["TELNYX_BALANCE"] = !Number.isFinite(available)
+        ? "FAIL: respuesta sin saldo"
+        : available <= 0
+          ? `FAIL: sin saldo (${available} ${currency})`.trim()
+          : `OK (${available.toFixed(2)} ${currency})`.trim()
+    }
+  } catch (e: unknown) {
+    checks["TELNYX_TEST"] = `FAIL: ${e instanceof Error ? e.message : String(e)}`
+  }
+
+  // Without the profile every send fails with 10004 (the 305 is not a
+  // Telnyx number), so it must exist and be enabled.
+  const profileId = process.env.TELNYX_MESSAGING_PROFILE_ID
+  if (!profileId) {
+    checks["TELNYX_PROFILE"] = "FAIL: falta TELNYX_MESSAGING_PROFILE_ID"
+  } else {
+    try {
+      const res = await fetchImpl(
+        `${API_BASE}/messaging_profiles/${encodeURIComponent(profileId)}`,
+        { headers }
+      )
+      const raw = await res.text()
+      if (!res.ok) {
+        const { errorCode, error } = parseTelnyxError(raw, res.status)
+        checks["TELNYX_PROFILE"] = `FAIL: ${error}${errorCode ? ` (${errorCode})` : ""}`
+      } else {
+        const enabled = JSON.parse(raw)?.data?.enabled
+        checks["TELNYX_PROFILE"] =
+          enabled === false ? "FAIL: perfil de mensajería desactivado" : "OK"
+      }
+    } catch (e: unknown) {
+      checks["TELNYX_PROFILE"] = `FAIL: ${e instanceof Error ? e.message : String(e)}`
+    }
+  }
+
+  return checks
 }
 
 export function sendTelnyxWhatsAppText(
@@ -196,6 +287,16 @@ export type TelnyxEvent =
   | { kind: "inbound"; message: ParsedWhatsAppMessage }
   | { kind: "echo"; echo: BusinessAppEcho }
   | { kind: "id_mapping"; telnyxId: string; whatsappId: string }
+  /** Telnyx accepted one of our messages and then failed to deliver it. */
+  | {
+      kind: "send_failed"
+      telnyxId: string
+      /** Who it was for (phone or WhatsApp user id), to say which customer. */
+      recipient: string
+      status: string
+      code: string
+      title: string
+    }
   | { kind: "ignored"; reason: string }
 
 const MEDIA_KINDS: WhatsAppMediaKind[] = [
@@ -205,6 +306,9 @@ const MEDIA_KINDS: WhatsAppMediaKind[] = [
   "document",
   "sticker",
 ]
+
+/** Delivery statuses Telnyx reports for a message that did not arrive. */
+const FAILED_STATUSES = ["sending_failed", "delivery_failed", "undeliverable"]
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = Record<string, any>
@@ -216,6 +320,30 @@ function phoneOf(value: unknown): string {
     return String((value as Json).phone_number ?? "")
   }
   return ""
+}
+
+/**
+ * Who wrote. Seen in real webhooks (December 2026): payload.from.phone_number
+ * and body.from carry the phone in E.164; for a customer who hides their
+ * number body.from is "" and both payload.from.phone_number and
+ * body.from_user_id carry WhatsApp's user id ("CO.2433…"). The phone comes
+ * back as digits (as Meta's webhook gives it), the user id as is: stripping
+ * it to digits is what made it unanswerable.
+ */
+function senderAddress(payload: Json, body: Json): string {
+  const candidates = [
+    phoneOf(payload.from),
+    String(body.from ?? ""),
+    String(body.from_user_id ?? ""),
+  ].map((c) => c.trim())
+  for (const candidate of candidates) {
+    const compact = candidate.replace(/[\s().-]/g, "")
+    if (isE164(compact)) return compact.replace(/\D/g, "")
+  }
+  const userId = candidates.find(isWhatsAppUserId)
+  // Anything else still gets saved (a lost message is worse); a send to it
+  // fails loudly (Telnyx 40310 alert).
+  return userId ?? candidates.find(Boolean) ?? ""
 }
 
 function unixSeconds(body: Json, data: Json): string {
@@ -260,7 +388,8 @@ export function parseTelnyxWebhook(webhook: Json): TelnyxEvent {
 
   // --- Sent from the Business app by a person ---
   if (eventType === "message.echo") {
-    const to = phoneOf(payload.to)
+    // payload.to: the phone, or the user id of a customer who hides it.
+    const to = (phoneOf(payload.to) || String(body.to_user_id ?? "")).trim()
     const messageId = String(payload.id ?? body.foreign_id ?? body.id ?? "")
     if (!to || !messageId) return { kind: "ignored", reason: "echo without ids" }
     const text =
@@ -286,7 +415,7 @@ export function parseTelnyxWebhook(webhook: Json): TelnyxEvent {
       return { kind: "ignored", reason: `customer ${bodyType}` }
     }
 
-    const phone = phoneOf(payload.from) || String(body.from ?? "")
+    const phone = senderAddress(payload, body)
     const messageId = String(payload.id ?? body.foreign_id ?? body.id ?? "")
     if (!phone || !messageId) {
       return { kind: "ignored", reason: "inbound without ids" }
@@ -321,7 +450,7 @@ export function parseTelnyxWebhook(webhook: Json): TelnyxEvent {
     return {
       kind: "inbound",
       message: {
-        phone: phone.replace(/\D/g, ""),
+        phone,
         message: text ?? "",
         caption: typeof m?.caption === "string" ? m.caption : undefined,
         messageId,
@@ -348,9 +477,33 @@ export function parseTelnyxWebhook(webhook: Json): TelnyxEvent {
     }
   }
 
+  const telnyxId = typeof payload.id === "string" ? payload.id : ""
+
+  // --- Status updates: a message we sent failed after being accepted ---
+  // The send call already returned "ok", so this is the only place the
+  // failure shows up.
+  const firstError: Json | undefined = Array.isArray(payload.errors)
+    ? payload.errors[0]
+    : undefined
+  const recipientStatus = String(
+    (Array.isArray(payload.to) ? payload.to[0]?.status : undefined) ?? ""
+  )
+  if (
+    eventType.startsWith("message.") &&
+    (firstError || FAILED_STATUSES.includes(recipientStatus))
+  ) {
+    return {
+      kind: "send_failed",
+      telnyxId,
+      recipient: phoneOf(payload.to),
+      status: recipientStatus,
+      code: String(firstError?.code ?? ""),
+      title: String(firstError?.title ?? firstError?.detail ?? ""),
+    }
+  }
+
   // --- Status updates: learn the WhatsApp id of a message we sent ---
   // We store Telnyx's id when we send; a customer's reply quotes WhatsApp's.
-  const telnyxId = typeof payload.id === "string" ? payload.id : ""
   const whatsappId = body.foreign_id ?? payload.foreign_id
   if (telnyxId && typeof whatsappId === "string" && whatsappId) {
     return { kind: "id_mapping", telnyxId, whatsappId }

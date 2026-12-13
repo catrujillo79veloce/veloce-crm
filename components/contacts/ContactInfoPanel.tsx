@@ -15,6 +15,7 @@ import { ChannelBadge } from "./ChannelBadge"
 import { useI18n } from "@/lib/i18n/config"
 import { CYCLING_EXPERIENCES } from "@/lib/constants"
 import type { Contact } from "@/lib/types"
+import { whatsappLink } from "@/lib/utils"
 
 interface ContactInfoPanelProps {
   contact: Contact
@@ -73,14 +74,18 @@ export function ContactInfoPanel({ contact }: ContactInfoPanelProps) {
           {contact.whatsapp_phone && (
             <div className="flex items-center gap-2.5 text-gray-600">
               <MessageCircle className="h-4 w-4 text-green-500 shrink-0" />
-              <a
-                href={`https://wa.me/${contact.whatsapp_phone.replace(/[^0-9]/g, "")}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="hover:text-green-600 transition-colors"
-              >
-                {contact.whatsapp_phone}
-              </a>
+              {whatsappLink(contact.whatsapp_phone) ? (
+                <a
+                  href={whatsappLink(contact.whatsapp_phone) ?? undefined}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="hover:text-green-600 transition-colors"
+                >
+                  {contact.whatsapp_phone}
+                </a>
+              ) : (
+                <span title={contact.whatsapp_phone}>Número oculto en WhatsApp</span>
+              )}
             </div>
           )}
         </div>

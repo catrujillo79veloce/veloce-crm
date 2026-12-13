@@ -12,6 +12,8 @@ import {
   storeTelnyxCapture,
   storeWabaCapture,
 } from "@/lib/integrations/telnyx-capture"
+import { sendFailureAlert } from "@/lib/integrations/send-failures"
+import { alertAdminSystemFailure } from "@/lib/ai/notify-admin"
 
 // ---------------------------------------------------------------------------
 // POST /api/webhooks/telnyx
@@ -88,6 +90,26 @@ async function handle(body: any): Promise<void> {
         .from("crm_admin_alerts")
         .update({ wa_message_id: event.whatsappId })
         .eq("wa_message_id", event.telnyxId)
+      return
+    }
+
+    case "send_failed": {
+      // console.error, not log: Vercel keeps error groups for days, plain
+      // logs only for an hour.
+      console.error(
+        "[Telnyx] Message not delivered:",
+        event.telnyxId,
+        event.status || "-",
+        event.code || "-",
+        event.title || "-"
+      )
+      const failure = sendFailureAlert(event.code, "telnyx")
+      if (failure) {
+        await alertAdminSystemFailure(
+          failure.kind,
+          `Telnyx no entregó un mensaje${event.recipient ? ` para ${event.recipient}` : ""} (${event.code}: ${event.title}). ${failure.hint}`
+        )
+      }
       return
     }
 

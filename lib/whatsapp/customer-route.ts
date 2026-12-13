@@ -23,6 +23,8 @@
 
 import type { WhatsAppProvider } from "@/lib/integrations/whatsapp"
 import type { createAdminClient } from "@/lib/supabase/admin"
+import { isWhatsAppUserId } from "@/lib/utils"
+import { whatsappAddressVariants } from "@/lib/whatsapp/contact-address"
 
 type AdminClient = ReturnType<typeof createAdminClient>
 
@@ -65,8 +67,13 @@ export function providerOf(channelMetadata: unknown): WhatsAppProvider {
   return "meta"
 }
 
-/** Digits of a phone, with Colombia's 57 added to a bare 10-digit mobile. */
+/**
+ * Digits of a phone, with Colombia's 57 added to a bare 10-digit mobile. A
+ * customer who hides their number is keyed by their WhatsApp user id, as is
+ * (see normalizePhone): its digits alone are no phone.
+ */
 export function phoneKey(phone: string | null | undefined): string {
+  if (isWhatsAppUserId(String(phone ?? ""))) return String(phone).trim()
   const digits = String(phone ?? "").replace(/\D/g, "")
   return digits.length === 10 && digits.startsWith("3") ? `57${digits}` : digits
 }
@@ -77,6 +84,8 @@ export function phoneKey(phone: string | null | undefined): string {
  * with or without the 57.
  */
 export function phoneVariants(phone: string | null | undefined): string[] {
+  // A WhatsApp user id: itself, and the digits-only form it was once stored in.
+  if (isWhatsAppUserId(String(phone ?? ""))) return whatsappAddressVariants(String(phone))
   const digits = String(phone ?? "").replace(/\D/g, "")
   if (!digits) return []
   const key = phoneKey(digits)

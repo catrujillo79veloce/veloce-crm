@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createServerSupabaseClient } from "@/lib/supabase/server"
 import { CHAT_MODEL } from "@/lib/ai/models"
+import { checkTelnyxHealth } from "@/lib/integrations/telnyx"
 
 export const dynamic = "force-dynamic"
 
@@ -57,6 +58,11 @@ export async function GET(request: NextRequest) {
     // Without these two, no device can ever be alerted of a new message.
     "NEXT_PUBLIC_VAPID_PUBLIC_KEY",
     "VAPID_PRIVATE_KEY",
+    // The 305 (customer-facing WhatsApp) runs on Telnyx.
+    "TELNYX_API_KEY",
+    "TELNYX_PUBLIC_KEY",
+    "TELNYX_WHATSAPP_NUMBER",
+    "TELNYX_MESSAGING_PROFILE_ID",
   ]
   for (const v of vars) {
     checks[v] = process.env[v] ? "OK" : "MISSING"
@@ -106,6 +112,9 @@ export async function GET(request: NextRequest) {
   } catch (e: unknown) {
     checks["WHATSAPP_TEST"] = `FAIL: ${e instanceof Error ? e.message : String(e)}`
   }
+
+  // Live Telnyx check: key, balance and messaging profile behind the 305.
+  Object.assign(checks, await checkTelnyxHealth())
 
   return NextResponse.json(checks)
 }

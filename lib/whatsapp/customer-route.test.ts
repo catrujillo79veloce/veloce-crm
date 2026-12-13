@@ -82,6 +82,15 @@ test("one phone matches however it was stored: +57, 57 or bare 10 digits", () =>
   assert.deepEqual(phoneVariants(""), [])
 })
 
+test("a customer who hides their number is keyed by their WhatsApp user id", () => {
+  assert.equal(phoneKey("CO.3312345678904523"), "CO.3312345678904523")
+  // Itself, and the digits-only form such ids were once stored in.
+  assert.deepEqual(phoneVariants("CO.3312345678904523"), [
+    "CO.3312345678904523",
+    "3312345678904523",
+  ])
+})
+
 test("the window is open for 24 hours after the customer's last message", () => {
   assert.deepEqual(routeFromNewest(inbound("a", 23.9, "telnyx"), NOW), {
     provider: "telnyx",

@@ -16,6 +16,11 @@ import type { createAdminClient } from "@/lib/supabase/admin"
 
 const CRM_BASE_URL =
   process.env.NEXT_PUBLIC_CRM_BASE_URL ?? "https://crm.bicicletasveloce.com"
+
+/** Link to a contact in the CRM, for alerts. */
+export function crmContactUrl(contactId: string): string {
+  return `${CRM_BASE_URL}/contacts/${contactId}`
+}
 // The WhatsApp ping is noisy (it lands in the operator's own chat list), so it
 // stays heavily debounced. Push is the primary alert and is silent-by-design,
 // so it gets a much shorter window — a customer writing again 3 minutes later

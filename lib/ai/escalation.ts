@@ -27,6 +27,7 @@ import {
   resolveWhatsAppRoute,
   type WhatsAppRoute,
 } from "@/lib/whatsapp/customer-route"
+import { isWhatsAppUserId } from "@/lib/utils"
 
 type AdminClient = ReturnType<typeof createAdminClient>
 export type AlertChannel = "whatsapp" | "instagram" | "facebook"
@@ -44,6 +45,11 @@ export const REPLY_HINT =
  */
 export function customerContactLines(phone?: string | null): string {
   const digits = (phone ?? "").replace(/\D/g, "")
+  // WhatsApp's id for a customer who hides their number (also its old
+  // digits-only form, past 15 digits): no phone to show or wa.me to open.
+  if (isWhatsAppUserId(phone ?? "") || digits.length > 15) {
+    return "📱 Número oculto en WhatsApp: contéstale desde el CRM o desde el chat del celular de la tienda.\n"
+  }
   if (digits.length < 8) return ""
   return `📱 Celular: +${digits}\n💬 Escribirle desde tu WhatsApp: https://wa.me/${digits}\n`
 }
