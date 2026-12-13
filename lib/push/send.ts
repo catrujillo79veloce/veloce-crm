@@ -116,6 +116,10 @@ export async function sendPush(
           {
             TTL: 3600,
             urgency: payload.urgency ?? "high",
+            // Some callers (a booked appointment, system-failure alerts) await
+            // this before the customer's reply goes out: never let a stuck
+            // push service hold that reply. A timeout counts as "failed".
+            timeout: 5000,
           }
         )
         sent++
