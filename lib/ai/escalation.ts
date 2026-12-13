@@ -23,8 +23,10 @@ import { sendFacebookMessage } from "@/lib/integrations/facebook"
 import { sendPush } from "@/lib/push/send"
 import { createAdminClient } from "@/lib/supabase/admin"
 import { isOperatorPhone, sendToOperators } from "@/lib/ai/operators"
+import { pauseAIForContact } from "@/lib/ai/should-reply"
 import {
-  resolveWhatsAppRoute,
+  routeForContactIds,
+  samePhoneContactIds,
   type WhatsAppRoute,
 } from "@/lib/whatsapp/customer-route"
 
@@ -307,12 +309,15 @@ export async function handleAdminReply(params: {
   // the old one). The other number has no window with them: its message
   // would be accepted, never delivered, and we would still say "✅ Enviado".
   let route: WhatsAppRoute | null = null
+  // Every contact of this customer (a WhatsApp customer can be saved twice).
+  let copies = [contactId]
   if (channel === "whatsapp") {
     try {
-      route = await resolveWhatsAppRoute(supabase, {
+      copies = await samePhoneContactIds(supabase, {
         id: contactId,
         whatsapp_phone: String(recipient),
       })
+      route = await routeForContactIds(supabase, copies)
     } catch (e) {
       console.error("[AdminReply] Route lookup failed:", e)
       await sendWhatsApp(
@@ -378,6 +383,17 @@ export async function handleAdminReply(params: {
     )
     return true
   }
+
+  // A person is answering now: pause the bot on every copy of the customer,
+  // as a message from the inbox or the shop phone does, so it does not talk
+  // over the operator when the customer writes back.
+  await Promise.all(
+    copies.map((id) =>
+      pauseAIForContact(supabase, id).catch((e) =>
+        console.error(`[AdminReply] AI pause failed for ${id}:`, e)
+      )
+    )
+  )
 
   await sendWhatsApp(
     ADMIN_PHONE,

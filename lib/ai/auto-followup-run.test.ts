@@ -150,3 +150,46 @@ test("different customers each get theirs, each from their own number", async ()
     ["+573001110005 telnyx", "+573001110006 meta"]
   )
 })
+
+test("a follow-up saved on one copy counts for the other (7-day cooldown)", async () => {
+  // Three days ago the customer got a follow-up on copy B. Now they wrote on
+  // copy A, the bot answered, and they went quiet again.
+  const { db, sends, deps } = harness(
+    [contact(COPY_A, "+573001110004"), contact(COPY_B, "573001110004")],
+    [
+      fromCustomer(COPY_B, 80, "telnyx"),
+      message(COPY_B, "outbound", 72, { ai_generated: true, followup: true, provider: "telnyx" }),
+      fromCustomer(COPY_A, 12, "telnyx"),
+      fromBot(COPY_A, 11.9, "telnyx"),
+    ]
+  )
+
+  const result = await runAutoFollowups(db.client, NOW, deps)
+
+  assert.equal(sends.length, 0)
+  assert.equal(result.skipped.cooldown, 1)
+})
+
+test("Instagram: the follow-up goes out on Instagram and is saved there", async () => {
+  const { db, sends, deps, followups } = harness(
+    [{ ...contact("ig-customer", ""), whatsapp_phone: null, instagram_id: "ig-1001" }],
+    [
+      { ...fromCustomer("ig-customer", 12), type: "instagram_message" },
+      { ...fromBot("ig-customer", 11.9), type: "instagram_message" },
+    ]
+  )
+  const instagram: string[] = []
+  deps.sendInstagram = async (to) => {
+    instagram.push(to)
+    return { ok: true }
+  }
+
+  const result = await runAutoFollowups(db.client, NOW, deps)
+
+  assert.equal(result.sent, 1)
+  assert.deepEqual(instagram, ["ig-1001"])
+  assert.equal(sends.length, 0) // nothing on WhatsApp
+  assert.equal(followups().length, 1)
+  assert.equal(followups()[0].type, "instagram_message")
+  assert.equal(followups()[0].channel_metadata.provider, undefined)
+})

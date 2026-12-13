@@ -1,16 +1,14 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createServerSupabaseClient } from "@/lib/supabase/server"
 import { createAdminClient } from "@/lib/supabase/admin"
-import {
-  pauseAIForContact,
-  resumeAIForContact,
-} from "@/lib/ai/should-reply"
+import { switchBotForCustomer } from "@/lib/inbox/bot-switch"
 
 // ---------------------------------------------------------------------------
 // POST /api/contacts/:id/toggle-ai
 // Body: { enabled: boolean }
 //
-// Manually pause or resume the AI auto-reply for a single contact.
+// Manually pause or resume the AI auto-reply for a customer: this contact and
+// any copy with the same WhatsApp phone (lib/inbox/bot-switch.ts).
 // Used by the 🤖 toggle in the inbox conversation header.
 // ---------------------------------------------------------------------------
 
@@ -54,14 +52,7 @@ export async function POST(
       )
     }
 
-    const contactId = params.id
-    const admin = createAdminClient()
-
-    if (enabled) {
-      await resumeAIForContact(admin, contactId)
-    } else {
-      await pauseAIForContact(admin, contactId, { manual: true })
-    }
+    await switchBotForCustomer(createAdminClient(), params.id, enabled)
 
     return NextResponse.json({ success: true, ai_enabled: enabled })
   } catch (error) {

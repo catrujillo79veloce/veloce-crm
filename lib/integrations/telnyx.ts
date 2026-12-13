@@ -57,6 +57,9 @@ async function sendTelnyx(
 
   try {
     const response = await fetch(`${API_BASE}/messages/whatsapp`, {
+      // Like Meta's sends: a hung request must not eat the whole function
+      // (60 s), losing the rest of a follow-up run or campaign.
+      signal: AbortSignal.timeout(15_000),
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`,
@@ -86,6 +89,8 @@ async function sendTelnyx(
     }
     return { ok: true, messageId }
   } catch (error) {
+    // Timeout (AbortSignal) or network failure: either way it did not go out
+    // as far as we can tell.
     console.error("[Telnyx] Send exception:", error)
     return { ok: false, error: "Error de red contactando a Telnyx" }
   }

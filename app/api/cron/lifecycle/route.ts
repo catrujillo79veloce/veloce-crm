@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createAdminClient } from "@/lib/supabase/admin"
+import { countPhones } from "@/lib/marketing/audience"
 import {
   findBirthdayCandidates,
   findOverhaulCandidates,
@@ -171,7 +172,9 @@ async function createDraftCampaign(
       contact_ids: candidates.map((c) => c.id),
       lifecycle_rule: rule,
     },
-    total_recipients: candidates.length,
+    // People, not contacts: a customer saved twice gets it once (as in
+    // manual campaigns and the send itself).
+    total_recipients: countPhones(candidates),
   }
   if (creatorId) insert.created_by = creatorId
 
