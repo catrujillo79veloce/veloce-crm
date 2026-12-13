@@ -50,14 +50,12 @@ export interface PushResult {
   reason?: string
 }
 
-/**
- * Legacy FCM endpoints (`/fcm/send/...`) were retired by Google; subscriptions
- * created against them can never be delivered again and must be re-registered
- * from the device.
- */
-function isDeadEndpoint(endpoint: string): boolean {
-  return endpoint.includes("fcm.googleapis.com/fcm/send/")
-}
+// Note: `https://fcm.googleapis.com/fcm/send/<token>` is what Chrome (Android
+// and desktop) still hands out for a normal VAPID subscription — it speaks the
+// standard Web Push protocol. What Google retired was the old server-key send
+// API, not these endpoints. Pruning them by URL deleted every Chrome device the
+// moment the first alert went out (seen 13-dic). A truly dead subscription is
+// still cleaned up below: the push service answers 404/410 for it.
 
 /**
  * Send a push to every subscribed device. If authUserId is given, only that
@@ -108,14 +106,6 @@ export async function sendPush(
     subs.map(async (s) => {
       const endpoint = s.endpoint as string
 
-      if (isDeadEndpoint(endpoint)) {
-        console.warn(
-          "[Push] Dropping subscription on the retired FCM legacy endpoint — the device must re-enable notifications."
-        )
-        deadIds.push(s.id as string)
-        return
-      }
-
       try {
         await webpush.sendNotification(
           {
@@ -134,6 +124,9 @@ export async function sendPush(
         // 404/410: the browser dropped the subscription. 400 with a bad key
         // means the stored keys no longer match — both are unrecoverable here.
         if (statusCode === 410 || statusCode === 404) {
+          console.warn(
+            `[Push] Pruning a subscription the push service no longer knows (HTTP ${statusCode}, ${endpoint.split("/")[2] ?? "?"}) — that device must re-enable notifications.`
+          )
           deadIds.push(s.id as string)
         } else {
           failed++

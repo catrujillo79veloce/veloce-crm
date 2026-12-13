@@ -119,8 +119,9 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
   `lib/utils.ts`) y una sola búsqueda (`lib/whatsapp/contact-address.ts`) para
   entrada y ecos; también encuentra un número extranjero con o sin "+". Los que
   quedaron guardados como 16 dígitos se corrigen solos cuando el cliente vuelve
-  a escribir o la tienda le contesta. Si se vuelve a una versión anterior al 13
-  de diciembre, esa versión no encuentra los contactos "CO." y crea copias.
+  a escribir o la tienda le contesta. Si se vuelve a una versión anterior a
+  7b3ea9d (commit que trajo `contact-address.ts`), esa versión no encuentra los
+  contactos "CO." y crea copias.
 - Fallas de Telnyx avisan (`lib/integrations/send-failures.ts`: llave, saldo,
   perfil, destino rechazado…, con el cliente y su enlace) y `/api/health` revisa
   llave, saldo y perfil de Telnyx. El envío por Telnyx corta a los 15 s (como
@@ -161,15 +162,24 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
    los manda en `message.received`; en curso, con la captura temporal);
    confirmar con tráfico que llegan las respuestas a clientes con número oculto;
    los avisos a operadores salen por el número viejo y no llegan si su ventana de
-   24 h está cerrada (falta plantilla de Meta o notificaciones del CRM, que nadie
-   tiene activadas); confirmar que los clientes de los anuncios de reels entran
+   24 h está cerrada (falta plantilla de Meta o notificaciones del CRM; hasta el
+   13-dic `lib/push/send.ts` borraba toda suscripción de Chrome
+   `fcm.googleapis.com/fcm/send/…` creyéndola vieja, así que se activaban y se
+   perdían con el primer aviso; ya no. Revisar `select count(*) from
+   crm_push_subscriptions`); confirmar que los clientes de los anuncios de reels entran
    por el 305; verificar con tráfico la respuesta deslizando a un aviso bajo
    Telnyx. Menores, vistos en la revisión del 13-dic: los avisos de fallos de
    Telnyx no tienen techo durante una caída larga y agrupan por tipo, no por
    cliente; no se sabe qué forma trae el aviso asíncrono de no entregado
    (`message.finalized`); un envío que Telnyx entrega pero responde después de
    15 s queda como fallido; si un cliente manda foto y texto y queda guardado
-   dos veces, la respuesta única puede no ver la foto.
+   dos veces, la respuesta única puede no ver la foto; si la tienda escribe
+   primero un texto largo y el cliente contesta en menos de ~7 s, la pausa
+   llega ~27 s tarde y el bot puede contestar encima; `samePhoneGroups`
+   (`customer-route.ts`) no une una copia "CO." con una de 16 dígitos sin
+   convertir (solo pasa tras un rollback).
+   Revisiones completas: carpeta de notas compartidas de las sesiones
+   (`revision-ronda2-2026-12-13.md`).
 3. **Estabilidad, parte delicada:** guardar el mensaje entrante antes de
    transcribir/analizar y responder 500 si no se guardó; índices únicos + upsert
    para no duplicar contactos; evitar citas dobles en la agenda (hoy se revisa y
