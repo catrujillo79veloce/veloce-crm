@@ -34,13 +34,20 @@ type AdminClient = ReturnType<typeof createAdminClient>
 /**
  * The customer's own message travels in a separate webhook processed in
  * parallel, so it can be saved after the app's automatic reply to it arrives
- * here. Its contact is created as soon as its webhook lands (text: 6 s after
- * the WhatsApp time, 15 s at worst); the message itself only once a photo or a
- * voice note has been downloaded and read (up to 20 s). These waits cover
- * that, and only happen for a long text at the start of a conversation: a
- * person's reply in a running chat is decided at once.
+ * here. Its contact is created, or touched (updated_at), as soon as its
+ * webhook lands (text: 6 s after the WhatsApp time, 15 s at worst); the
+ * message itself only once a photo or a voice note has been downloaded and
+ * read (up to 20 s). These waits cover that, and only happen for a long text
+ * at the start of a conversation: a person's reply in a running chat is
+ * decided at once.
+ *
+ * TOUCH_WAITS_MS: when nothing of the customer's is saved and the contact was
+ * not touched either, look a little longer before concluding the shop wrote
+ * first. The two webhooks land almost together: of 29 greetings up to 13 Dec
+ * 2026, the customer's landed after the greeting twice, by 0.1–0.2 s.
  */
 export const CONTACT_WAITS_MS = [1000, 1000, 2000, 3000]
+export const TOUCH_WAITS_MS = [500, 500, 1000, 1000]
 export const INBOUND_WAITS_MS = [1000, 1000, 1000, 2000, 2000, 3000, 3000, 3000, 4000]
 
 export interface EchoOptions {
@@ -132,17 +139,30 @@ async function isAutomatic(
   // A running conversation: a person, decided without waiting for anything.
   if (!(await conversationOpening(supabase, contactIds, echoMs))) return false
 
-  let secondsAfterCustomer = await secondsSinceCustomerWrote(supabase, echoMs, contactIds)
-  for (const ms of INBOUND_WAITS_MS) {
-    if (secondsAfterCustomer !== null) break
-    await sleep(ms)
-    secondsAfterCustomer = await secondsSinceCustomerWrote(supabase, echoMs, contactIds)
+  let firstAt = await firstCustomerMessageAt(supabase, echoMs, contactIds)
+  if (firstAt === null) {
+    // Nothing of theirs saved yet. If no message of theirs is on its way
+    // either, nobody wrote: the shop wrote first, and that is a person.
+    let onItsWay = await customerJustWrote(supabase, echoMs, contactIds)
+    for (const ms of TOUCH_WAITS_MS) {
+      if (onItsWay || firstAt !== null) break
+      await sleep(ms)
+      firstAt = await firstCustomerMessageAt(supabase, echoMs, contactIds)
+      onItsWay = await customerJustWrote(supabase, echoMs, contactIds)
+    }
+    if (!onItsWay && firstAt === null) return false
+
+    for (const ms of INBOUND_WAITS_MS) {
+      if (firstAt !== null) break
+      await sleep(ms)
+      firstAt = await firstCustomerMessageAt(supabase, echoMs, contactIds)
+    }
   }
 
   return isAutomaticEcho({
     text: echo.text,
     conversationOpening: true,
-    secondsAfterCustomer,
+    secondsAfterCustomer: firstAt === null ? null : (echoMs - firstAt) / 1000,
   })
 }
 
@@ -189,11 +209,13 @@ async function conversationOpening(
 }
 
 /**
- * Seconds from the customer's latest message to the echo, using the WhatsApp
- * time of both (not when either was saved: a photo is saved ~15 s late). null
- * when the customer wrote nothing in the AUTO_MAX_SECONDS before it.
+ * WhatsApp time (ms) of the customer's first message of this start: the
+ * earliest one in the OPENING_GRACE_SECONDS before the echo (rule 1 already
+ * made sure nothing of theirs is older). The app's greeting answers that
+ * first message, so the seconds are counted from it, not from the latest of a
+ * burst. Saved time does not matter: a photo is saved ~15 s late.
  */
-async function secondsSinceCustomerWrote(
+async function firstCustomerMessageAt(
   supabase: AdminClient,
   echoMs: number,
   contactIds: string[]
@@ -204,10 +226,31 @@ async function secondsSinceCustomerWrote(
     .in("contact_id", contactIds)
     .eq("type", "whatsapp_message")
     .eq("direction", "inbound")
-    .gte("occurred_at", new Date(echoMs - AUTO_MAX_SECONDS * 1000).toISOString())
+    .gte("occurred_at", new Date(echoMs - OPENING_GRACE_SECONDS * 1000).toISOString())
     .lte("occurred_at", new Date(echoMs).toISOString())
-    .order("occurred_at", { ascending: false })
+    .order("occurred_at", { ascending: true })
     .limit(1)
   if (error || !data || data.length === 0) return null
-  return (echoMs - Date.parse(data[0].occurred_at as string)) / 1000
+  return Date.parse(data[0].occurred_at as string)
+}
+
+/**
+ * Whether a message of the customer's landed just now: its webhook touches
+ * the contact (or creates it) before a photo or voice note is downloaded, so
+ * this shows up well before the message itself is saved.
+ */
+async function customerJustWrote(
+  supabase: AdminClient,
+  echoMs: number,
+  contactIds: string[]
+): Promise<boolean> {
+  const { data, error } = await supabase
+    .from("crm_contacts")
+    .select("id")
+    .in("id", contactIds)
+    .gte("updated_at", new Date(echoMs - AUTO_MAX_SECONDS * 1000).toISOString())
+    .limit(1)
+  // Unreadable: assume it may have, and let the waits for the message decide.
+  if (error || !data) return true
+  return data.length > 0
 }

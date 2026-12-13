@@ -11,33 +11,37 @@
 // most new customers: between 11 and 12 Dec 2026, 15 new customers got one and
 // the bot answered only 3. At night some waited ~15 h for a person.
 //
-// The rule, from every echo stored up to 12 Dec 2026 (23 automatic, 137
+// The rule, from every echo stored up to 13 Dec 2026 (29 automatic, 138
 // typed): an echo is automatic only when ALL of these hold.
 //
 //   1. The conversation is just starting: in the 24 h before, nothing went to
 //      this customer on WhatsApp (except the app's own automatic messages) and
-//      the customer wrote nothing older than OPENING_GRACE_SECONDS. All 23
-//      automatic ones; none of the 137 typed (people answer after the bot or
+//      the customer wrote nothing older than OPENING_GRACE_SECONDS. All 29
+//      automatic ones; none of the 138 typed (people answer after the bot or
 //      after 20 s or more).
-//   2. It left within AUTO_MAX_SECONDS of the customer's message. Automatic
-//      ones: always 2–6 s. A person answering a new customer: never under
-//      20 s; the fastest typed echo of all was 8 s, inside a running chat.
+//   2. It left within AUTO_MAX_SECONDS of the customer's FIRST message of that
+//      start. The app answers the first one: automatic ones always 2–6 s after
+//      it, even when the customer sent more in between. A person answering a
+//      new customer: never under 20 s; the fastest typed echo of all was 8 s,
+//      inside a running chat. (Counting from the customer's LATEST message let
+//      a quick reply to a burst of messages pass for automatic.)
 //   3. It is long: at least AUTO_MIN_LENGTH characters. The automatic texts
 //      have 95 and 330. People's texts that fast or that repeated: 49 at most.
 //
 // Anything else counts as a person and pauses the bot. Wrongly pausing costs
 // what happened before this rule (the bot waits 30 min); wrongly not pausing
 // has the bot talk over someone from the shop, which rules 1 and 2 make
-// require a reply typed or picked within 10 s of a brand-new customer's first
-// message. Photos, audios and files are always a person: their placeholder
-// text is short and in brackets.
+// require a long reply typed or picked within 8 s of a brand-new customer's
+// first message. Photos, audios and files are always a person: their
+// placeholder text is short and in brackets.
 //
 // The same text repeating across customers was a fourth condition at first. It
 // protected nothing the first two do not (a saved quick reply repeats too) and
 // cost the first customers of every new ad's welcome message, so it is gone.
 // ---------------------------------------------------------------------------
 
-export const AUTO_MAX_SECONDS = 10
+/** Automatic ones: 2–6 s. 8 leaves room without reaching a fast person. */
+export const AUTO_MAX_SECONDS = 8
 export const AUTO_MIN_LENGTH = 60
 /** A burst of messages from the customer still counts as the start. */
 export const OPENING_GRACE_SECONDS = 30
@@ -49,8 +53,8 @@ export interface EchoFacts {
   /** Rule 1: the conversation is just starting. */
   conversationOpening: boolean
   /**
-   * Seconds from the customer's latest message to this echo (both WhatsApp
-   * timestamps). null when that message is not known.
+   * Seconds from the customer's first message of this start (rule 1) to this
+   * echo, both WhatsApp timestamps. null when no such message is known.
    */
   secondsAfterCustomer: number | null
 }

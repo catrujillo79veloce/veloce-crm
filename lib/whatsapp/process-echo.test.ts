@@ -9,7 +9,11 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import { shouldAIReply } from "@/lib/ai/should-reply"
-import { INBOUND_WAITS_MS, processBusinessAppEcho } from "@/lib/whatsapp/process-echo"
+import {
+  INBOUND_WAITS_MS,
+  TOUCH_WAITS_MS,
+  processBusinessAppEcho,
+} from "@/lib/whatsapp/process-echo"
 import {
   AWAY,
   CONTACT,
@@ -126,11 +130,79 @@ test("a long fast text after a person already wrote today is a person", async ()
   assert.equal(theContact(db).ai_enabled, false)
 })
 
-test("a few quick messages from a new customer still count as the start", async () => {
+test("a new customer sending two messages at once: the greeting is still automatic", async () => {
+  // The app answers the first one; seen in production: 5 s after the first,
+  // 2 s after the second.
   const db = world({
-    interactions: [customerMessage(-20, "wamid.customer-0"), customerMessage()],
+    interactions: [customerMessage(0, "wamid.customer-0"), customerMessage(3)],
   })
-  assert.equal(await processBusinessAppEcho(db.client, appEcho(GREETING, 3)), "automatic")
+  assert.equal(await processBusinessAppEcho(db.client, appEcho(GREETING, 5)), "automatic")
+})
+
+test("a burst from a new customer, then a long reply from the phone at 27 s: a person", async () => {
+  // Messages at 0, 8 and 18 s; the reply is 9 s after the last one, but 27 s
+  // after the first, which is the one an automatic message answers.
+  const db = world({
+    interactions: [
+      customerMessage(0, "wamid.customer-0"),
+      customerMessage(8, "wamid.customer-8"),
+      customerMessage(18, "wamid.customer-18"),
+    ],
+  })
+  let waits = 0
+  const reply =
+    "Hola, qué gusto saludarte. Sí la tenemos en talla M y L, ¿cuál te sirve más para tu estatura?"
+  const outcome = await processBusinessAppEcho(db.client, appEcho(reply, 27), {
+    sleep: noWait(() => waits++),
+  })
+  assert.equal(outcome, "saved")
+  assert.equal(theContact(db).ai_enabled, false)
+  assert.deepEqual(await shouldAIReply(db.client, CONTACT), {
+    ok: false,
+    reason: "contact_takeover",
+  })
+  assert.equal(waits, 0, "decided at once")
+})
+
+test("the greeting, then a long quick reply 9 s after the customer: the reply pauses", async () => {
+  const db = world({ interactions: [customerMessage()] })
+  assert.equal(await processBusinessAppEcho(db.client, appEcho(GREETING, 3, "g")), "automatic")
+  const quickReply =
+    "Bienvenido a la tienda. Te comparto el catálogo de bicicletas de ruta y de montaña disponible."
+  assert.equal(await processBusinessAppEcho(db.client, appEcho(quickReply, 9, "q")), "saved")
+  assert.equal(theContact(db).ai_enabled, false)
+})
+
+test("the shop writes first, a long text to a quiet customer: pauses without the long wait", async () => {
+  const threeDaysAgo = at(-3 * 24 * 3600)
+  const db = world({
+    contacts: [contact({ updated_at: threeDaysAgo })],
+    interactions: [{ ...customerMessage(), occurred_at: threeDaysAgo }],
+  })
+  let waited = 0
+  const outcome = await processBusinessAppEcho(
+    db.client,
+    appEcho("Hola, tu bici ya está lista en el taller, puedes pasar mañana después de las 10.", 0),
+    { sleep: async (ms) => void (waited += ms) }
+  )
+  assert.equal(outcome, "saved")
+  assert.equal(theContact(db).ai_enabled, false)
+  assert.ok(
+    waited <= TOUCH_WAITS_MS.reduce((a, b) => a + b, 0),
+    `only the short check (${waited} ms), not the ${INBOUND_WAITS_MS.reduce((a, b) => a + b, 0)} ms wait for a message`
+  )
+})
+
+test("the customer's message lands a moment after the greeting: still automatic", async () => {
+  // A returning customer (contact untouched for days) whose first message's
+  // webhook arrives just after the greeting's, as happened 2 times in 29.
+  const db = world({ contacts: [contact({ updated_at: at(-3 * 24 * 3600) })], interactions: [] })
+  const sleep = noWait((n) => {
+    if (n === 1) theContact(db).updated_at = at(5)
+    if (n === 3) db.table("crm_interactions").push(customerMessage())
+  })
+  assert.equal(await processBusinessAppEcho(db.client, appEcho(GREETING, 3), { sleep }), "automatic")
+  assert.equal(theContact(db).ai_enabled, true)
 })
 
 test("yesterday's conversation does not count: over 24 h ago it starts again", async () => {
@@ -197,7 +269,7 @@ test("a brand-new customer's contact created a moment after the greeting arrives
   assert.equal(savedEcho(db)?.contact_id, CONTACT, "kept in the customer's thread")
 })
 
-test("no customer message ever shows up: treated as a person", async () => {
+test("the customer's message is on its way but never shows up: a person, after waiting", async () => {
   const db = world({ interactions: [...sentBefore(GREETING, 14)] })
   let waits = 0
   const outcome = await processBusinessAppEcho(db.client, appEcho(GREETING, 3), {
