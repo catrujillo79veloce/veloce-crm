@@ -32,6 +32,7 @@ import {
   findContactBySocialId,
   findOrCreateContact,
   saveInboundInteraction,
+  saveSentReply,
 } from "@/lib/contacts/ingest"
 import { sendLostMessageAlert, type LostMessage } from "@/lib/contacts/loss-alert"
 
@@ -481,20 +482,30 @@ async function processInstagramMessages(body: any) {
           }
         }
 
-        await supabase.from("crm_interactions").insert({
-          contact_id: contactId,
-          type: "instagram_message",
-          direction: "outbound",
-          body: messageText,
-          media_url: photoUrl,
-          media_type: photoUrl ? "image" : null,
-          channel_metadata: {
-            ai_generated: true,
-            recipient_id: msg.senderId,
-            ...(photoUrl ? { product_photo: photo?.name } : {}),
+        // If a merge deleted the contact while the AI was thinking, the reply
+        // goes to the contact that took over.
+        await saveSentReply(
+          supabase,
+          {
+            contact_id: contactId,
+            type: "instagram_message",
+            direction: "outbound",
+            body: messageText,
+            media_url: photoUrl,
+            media_type: photoUrl ? "image" : null,
+            channel_metadata: {
+              ai_generated: true,
+              recipient_id: msg.senderId,
+              ...(photoUrl ? { product_photo: photo?.name } : {}),
+            },
+            occurred_at: new Date().toISOString(),
           },
-          occurred_at: new Date().toISOString(),
-        })
+          {
+            label: "Instagram",
+            answering: msg.messageId,
+            refindContact: async () => (await findContact())?.id ?? null,
+          }
+        )
         console.log("[Instagram] AI replied to:", contactId)
       } else {
         console.error("[Instagram] Failed to send reply to:", msg.senderId, sent.error)

@@ -30,6 +30,7 @@ import {
   findOrCreateWhatsAppContact,
   refindWhatsAppContact,
   saveInboundInteraction,
+  saveSentReply,
 } from "@/lib/contacts/ingest"
 import { sendLostMessageAlert, type LostMessage } from "@/lib/contacts/loss-alert"
 import { generateAgentResponse } from "@/lib/ai/veloce-agent"
@@ -501,20 +502,29 @@ export async function processWhatsAppMessages(
           }
         }
 
-        // Save outbound message in CRM
-        await supabase.from("crm_interactions").insert({
-          contact_id: contactId,
-          type: "whatsapp_message",
-          direction: "outbound",
-          body: messageText,
-          media_url: photoUrl,
-          media_type: photoUrl ? "image" : null,
-          channel_metadata: {
-            ai_generated: true,
-            ...(photoUrl ? { product_photo: photo?.name } : {}),
+        // Save outbound message in CRM. If a merge deleted the contact while
+        // the AI was thinking, it goes to the contact that took over.
+        await saveSentReply(
+          supabase,
+          {
+            contact_id: contactId,
+            type: "whatsapp_message",
+            direction: "outbound",
+            body: messageText,
+            media_url: photoUrl,
+            media_type: photoUrl ? "image" : null,
+            channel_metadata: {
+              ai_generated: true,
+              ...(photoUrl ? { product_photo: photo?.name } : {}),
+            },
+            occurred_at: new Date().toISOString(),
           },
-          occurred_at: new Date().toISOString(),
-        })
+          {
+            label: "WhatsApp",
+            answering: msg.messageId,
+            refindContact: () => refindWhatsAppContact(supabase, normalizedPhone),
+          }
+        )
         console.log("[WhatsApp] AI replied to:", contactId)
       } else {
         console.error("[WhatsApp] Failed to send reply to:", normalizedPhone, sent.error)

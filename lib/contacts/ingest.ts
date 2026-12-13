@@ -13,19 +13,22 @@
 // message was gone without a trace.
 //
 // A merge (crm_merge_contacts) can also delete the contact a run already
-// found, before the message is saved on it: that insert fails with 23503,
-// and the message goes to the contact that took over the identifier.
+// found, before the message (or the bot's reply to it) is saved on it: that
+// insert fails with 23503, and the message goes to the contact that took
+// over the identifier.
 // ---------------------------------------------------------------------------
 
 import type { createAdminClient } from "@/lib/supabase/admin"
 import type { MessageReferral } from "@/lib/integrations/whatsapp"
 import {
+  describeDbError,
   isForeignKeyViolation,
   isPlaceholderName,
   isUniqueViolation,
   violatedConstraint,
   type DbError,
 } from "@/lib/contacts/identity"
+import { mergedInto } from "@/lib/contacts/merged-into"
 import {
   findWhatsAppContact,
   findWhatsAppContactByKey,
@@ -90,10 +93,11 @@ export type InboundSave =
   | { status: "lost"; error: DbError }
 
 /**
- * Save an inbound message (a crm_interactions row). If its contact was merged
- * away since it was looked up (23503), the contact is looked up again and the
- * insert retried once on the contact that took over. A 23505 is the unique
- * channel_message_id: the same message is already saved.
+ * Save a message as it reaches the CRM (a crm_interactions row): a
+ * customer's, or one the shop sent from its phone (an echo). If its contact
+ * was merged away since it was looked up (23503), the contact is looked up
+ * again and the insert retried once on the contact that took over. A 23505
+ * is the unique channel_message_id: the same message is already saved.
  */
 export async function saveInboundInteraction(
   supabase: AdminClient,
@@ -114,6 +118,41 @@ export async function saveInboundInteraction(
   if (!retry.error) return { status: "saved", contactId: current }
   if (isUniqueViolation(retry.error)) return { status: "duplicate" }
   return { status: "lost", error: retry.error }
+}
+
+/**
+ * Save the bot's reply, which the customer already has. The AI takes 5 to
+ * 30 s, and a merge of duplicate contacts can delete the contact meanwhile
+ * (23503): the reply then goes to the contact that took over, found through
+ * the merge log (crm_contact_merged_into) or, when that says nothing, by the
+ * customer's number or id (`refindContact`). Unsaved, the inbox would not
+ * show it, the bot would not see it in its history and could repeat itself,
+ * and follow-ups would think the customer wrote last. A reply that still
+ * cannot be saved is logged with its contact and the message it answers
+ * (ids only, never the text).
+ */
+export async function saveSentReply(
+  supabase: AdminClient,
+  row: Row & { contact_id: string },
+  opts: {
+    refindContact: () => Promise<string | null>
+    label: string
+    /** Id of the customer's message the reply answers, for the log. */
+    answering: string
+  }
+): Promise<InboundSave> {
+  const saved = await saveInboundInteraction(supabase, row, {
+    label: opts.label,
+    refindContact: async () =>
+      (await mergedInto(supabase, row.contact_id)) ?? (await opts.refindContact()),
+  })
+  if (saved.status === "lost") {
+    console.error(
+      `[${opts.label}] Reply sent but NOT saved (contact ${row.contact_id}, answering ${opts.answering}):`,
+      describeDbError(saved.error)
+    )
+  }
+  return saved
 }
 
 // --- WhatsApp ---------------------------------------------------------------

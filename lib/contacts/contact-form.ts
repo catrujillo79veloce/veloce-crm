@@ -6,7 +6,8 @@
 // meantime and must survive the save: a merge that gave this contact the other
 // copy's WhatsApp, its "No contactar" or its real name; the bot pausing it; a
 // teammate. Before, the form wrote every field back as it had loaded them, and
-// a form opened before a merge undid it.
+// a form opened before a merge undid it. Interests, a list a merge combines,
+// are combined too: the user's additions and removals on what is stored now.
 //
 // No server imports here: the form uses these types and editableContact().
 // ---------------------------------------------------------------------------
@@ -68,6 +69,24 @@ export function editableContact(contact: { [K in keyof EditableContact]?: Editab
   const out = {} as Record<keyof EditableContact, unknown>
   for (const field of EDITABLE_FIELDS) out[field] = contact[field] ?? null
   return out as EditableContact
+}
+
+/**
+ * Whether the form sent the contact as it loaded it (editableContact's shape).
+ * A page loaded before the form sent it (server actions keep their id across
+ * deploys) calls the edit without it.
+ */
+export function isEditableContact(value: unknown): value is EditableContact {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  return EDITABLE_FIELDS.every((field) => {
+    const stored = record[field]
+    if (stored === null) return true
+    if (field === "interests") {
+      return Array.isArray(stored) && stored.every((item) => typeof item === "string")
+    }
+    return typeof stored === "string"
+  })
 }
 
 /** The form as it shows a contact before any change (ContactForm's initial state). */
@@ -142,10 +161,31 @@ export interface ContactEdit {
   /** The columns the user changed, as they will be stored. */
   changes: Partial<Record<keyof EditableContact, unknown>>
   /**
-   * For each changed column but interests (an array), the value it held when
-   * the form loaded: the update only applies while it still holds it.
+   * For each changed column but interests, the value it held when the form
+   * loaded: the update only applies while it still holds it. Interests are
+   * not guarded but combined with what is stored (interestsAfterEdit).
    */
   expected: Partial<Record<keyof EditableContact, string | null>>
+}
+
+/**
+ * The interests to store when the user changed them: what the contact holds
+ * now, plus what the user added and minus what the user removed, both against
+ * the list the form loaded. Whatever a merge or a teammate added meanwhile
+ * stays. When nobody else touched them, the list as the user typed it.
+ */
+export function interestsAfterEdit(
+  stored: string[] | null,
+  loaded: string[] | null,
+  typed: string[]
+): string[] {
+  const now = stored ?? []
+  const before = loaded ?? []
+  if (sameValue(now, before)) return typed
+  const removed = new Set(before.filter((item) => !typed.includes(item)))
+  const kept = now.filter((item) => !removed.has(item))
+  const added = typed.filter((item) => !before.includes(item) && !kept.includes(item))
+  return [...kept, ...added]
 }
 
 /**

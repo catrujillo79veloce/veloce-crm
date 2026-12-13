@@ -12,6 +12,7 @@ import assert from "node:assert/strict"
 import { saveLeadAdSubmission } from "@/lib/contacts/lead-ads"
 import type { FacebookLeadData, ParsedLeadgenEvent } from "@/lib/integrations/facebook"
 import { FakeSupabase, type Row } from "@/lib/test-support/fake-supabase"
+import { mergeLog, stubClient, type StubOptions } from "@/lib/test-support/client-stubs"
 
 const PHONE = "+573000000202"
 const EVENT: ParsedLeadgenEvent = {
@@ -148,4 +149,108 @@ test("a contact that cannot be saved is reported, and no lead is made", async ()
   assert.equal(result.status, "lost")
   assert.equal(db.table("crm_leads").length, 0)
   assert.equal(db.table("crm_interactions").length, 0)
+})
+
+// --- A merge of duplicate contacts while the lead is saved ---------------------
+
+// crm_contact_merged_into works on uuids (mergedInto ignores anything else).
+const MERGED = "00000000-0000-4000-8000-000000000201"
+const KEEPER = "00000000-0000-4000-8000-000000000202"
+
+/**
+ * The person is known by the form's email only (no phone) on MERGED; KEEPER
+ * is the same person under another email. The interactions refuse a contact
+ * that no longer exists (the real foreign key); the merge log knows MERGED
+ * went into KEEPER.
+ */
+function mergeWorld(stub: StubOptions = {}) {
+  const db = new FakeSupabase(
+    {
+      crm_contacts: [
+        { id: MERGED, first_name: "Luis", last_name: "", email: "luis@example.com", assigned_to: null },
+        { id: KEEPER, first_name: "Luis", last_name: "Gómez", email: "otro@example.com", assigned_to: null },
+      ],
+      crm_interactions: [],
+      crm_leads: [],
+    },
+    { contactForeignKey: true }
+  )
+  const { client } = stubClient(db, { rpc: mergeLog({ [MERGED]: KEEPER }), ...stub })
+  return { db, client: client as unknown as FakeSupabase["client"] }
+}
+
+/**
+ * crm_merge_contacts deleting MERGED (its rows move to KEEPER, which keeps
+ * its own email) around the first interaction insert: just before it, or
+ * just after it.
+ */
+function mergeAround(db: FakeSupabase, when: "before" | "after") {
+  const from = db.from.bind(db)
+  let merged = false
+  const merge = () => {
+    merged = true
+    const contacts = db.table("crm_contacts")
+    contacts.splice(contacts.findIndex((c) => c.id === MERGED), 1)
+    for (const r of db.table("crm_interactions")) if (r.contact_id === MERGED) r.contact_id = KEEPER
+  }
+  db.from = ((table: string) => {
+    const query = from(table)
+    if (table !== "crm_interactions" || merged) return query
+    const insert = query.insert.bind(query)
+    query.insert = ((row: Row) => {
+      if (when === "before") {
+        merge()
+        return insert(row)
+      }
+      return Promise.resolve(insert(row)).then((result) => {
+        merge()
+        return result
+      })
+    }) as never
+    return query
+  }) as typeof db.from
+}
+
+const byEmailOnly = () => lead({ phone: null })
+
+test("the contact merged away before the interaction is saved: interaction and lead go to the keeper", async () => {
+  // The keeper kept its own email, so the lookup by the form's email finds
+  // nobody any more: only the merge log knows where the person went.
+  const { db, client } = mergeWorld()
+  mergeAround(db, "before")
+  const result = await quietly(() =>
+    saveLeadAdSubmission(client, { event: EVENT, lead: byEmailOnly(), pickMember })
+  )
+  assert.deepEqual(result, { status: "saved", contactId: KEEPER, existing: true })
+  assert.deepEqual(db.table("crm_interactions").map((r) => r.contact_id), [KEEPER])
+  assert.deepEqual(db.table("crm_leads").map((r) => r.contact_id), [KEEPER])
+})
+
+test("the contact merged away between the interaction and the lead: the lead goes to the keeper", async () => {
+  const { db, client } = mergeWorld()
+  mergeAround(db, "after")
+  const result = await quietly(() =>
+    saveLeadAdSubmission(client, { event: EVENT, lead: byEmailOnly(), pickMember })
+  )
+  assert.deepEqual(result, { status: "saved", contactId: KEEPER, existing: true })
+  assert.deepEqual(db.table("crm_interactions").map((r) => r.contact_id), [KEEPER])
+  assert.deepEqual(db.table("crm_leads").map((r) => r.contact_id), [KEEPER])
+  const keeper = db.table("crm_contacts").find((c) => c.id === KEEPER)!
+  assert.equal(keeper.assigned_to, "member-1")
+})
+
+test("a lead the database refuses is reported lost, so the alert goes out", async () => {
+  const refused = {
+    code: "23503",
+    message: 'insert or update on table "crm_leads" violates foreign key constraint "crm_leads_contact_id_fkey"',
+  }
+  const { db, client } = mergeWorld({ failWrites: { table: "crm_leads", error: refused } })
+  const result = await quietly(() =>
+    saveLeadAdSubmission(client, { event: EVENT, lead: byEmailOnly(), pickMember })
+  )
+  assert.equal(result.status, "lost")
+  if (result.status === "lost") assert.equal(result.error?.code, "23503")
+  assert.equal(db.table("crm_leads").length, 0)
+  // No lead, so nobody is given the contact for it.
+  assert.ok(db.table("crm_contacts").every((c) => c.assigned_to === null))
 })

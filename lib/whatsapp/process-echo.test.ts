@@ -28,7 +28,7 @@ import {
   sentBefore,
   world,
 } from "@/lib/test-support/whatsapp-world"
-import type { FakeSupabase } from "@/lib/test-support/fake-supabase"
+import { FakeSupabase, type Row } from "@/lib/test-support/fake-supabase"
 
 const savedEcho = (db: FakeSupabase, id = "1") =>
   db.table("crm_interactions").find((r) => r.channel_message_id === `echo:wamid.echo-${id}`)
@@ -346,6 +346,102 @@ test("the same echo delivered twice is saved once", async () => {
   const db = world()
   await processBusinessAppEcho(db.client, appEcho("Hola", 30))
   assert.equal(await processBusinessAppEcho(db.client, appEcho("Hola", 30)), "duplicate")
+})
+
+// --- A merge deleting the contact while the shop writes ------------------------
+
+const KEEPER = "contact-keeper"
+
+/**
+ * A world whose crm_interactions refuse rows for a contact that no longer
+ * exists (the real foreign key), where a merge of the customer's contact into
+ * KEEPER happens right as the echo is first saved: after it was looked up.
+ * `then` answers the inserts after that one (the retry); real by default.
+ */
+function mergedWhileSaving(then?: (row: Row) => { code: string; message: string } | null) {
+  const db = new FakeSupabase(
+    { crm_app_settings: [], crm_contacts: [contact()], crm_interactions: runningConversation() },
+    { contactForeignKey: true }
+  )
+  const from = db.from.bind(db)
+  let inserts = 0
+  db.from = ((table: string) => {
+    const query = from(table)
+    if (table !== "crm_interactions") return query
+    const insert = query.insert.bind(query)
+    query.insert = ((row: Row) => {
+      inserts += 1
+      if (inserts === 1) {
+        // crm_merge_contacts: the copy goes, its history and number move.
+        const contacts = db.table("crm_contacts")
+        contacts.splice(contacts.findIndex((c) => c.id === CONTACT), 1)
+        for (const r of db.table("crm_interactions")) if (r.contact_id === CONTACT) r.contact_id = KEEPER
+        contacts.push(contact({ id: KEEPER }))
+      } else {
+        const error = then?.(row)
+        if (error) return Promise.resolve({ data: null, error })
+      }
+      return insert(row)
+    }) as never
+    return query
+  }) as typeof db.from
+  return db
+}
+
+async function quietly<T>(fn: () => Promise<T>): Promise<T> {
+  const { log, error } = console
+  console.log = console.error = () => {}
+  try {
+    return await fn()
+  } finally {
+    Object.assign(console, { log, error })
+  }
+}
+
+test("the contact merged away as the shop writes: the message goes to the keeper, which is paused", async () => {
+  const db = mergedWhileSaving()
+  const outcome = await quietly(() =>
+    processBusinessAppEcho(db.client, appEcho("Hola, ya te ayudo yo con la talla", 30))
+  )
+
+  assert.equal(outcome, "saved")
+  assert.equal(savedEcho(db)?.contact_id, KEEPER)
+  assert.equal(savedEcho(db)?.channel_metadata.human_reply, true)
+  assert.equal(theContact(db, KEEPER).ai_enabled, false)
+  assert.deepEqual(await shouldAIReply(db.client, KEEPER), {
+    ok: false,
+    reason: "contact_takeover",
+  })
+})
+
+test("merged away and the second try fails too: not saved, but the bot still steps back", async () => {
+  const db = mergedWhileSaving(() => ({ code: "57014", message: "canceling statement due to statement timeout" }))
+  const outcome = await quietly(() =>
+    processBusinessAppEcho(db.client, appEcho("Hola, ya te ayudo yo con la talla", 30))
+  )
+
+  assert.equal(outcome, "skipped")
+  assert.equal(savedEcho(db), undefined)
+  assert.equal(theContact(db, KEEPER).ai_enabled, false, "a person wrote: the bot must not answer on top")
+  assert.deepEqual(await shouldAIReply(db.client, KEEPER), {
+    ok: false,
+    reason: "contact_takeover",
+  })
+})
+
+test("merged away, and another delivery of the echo already saved it: a duplicate", async () => {
+  const db = mergedWhileSaving((row) => {
+    db.table("crm_interactions").push({ ...row, id: "i-other-run" })
+    return null
+  })
+  const outcome = await quietly(() =>
+    processBusinessAppEcho(db.client, appEcho("Hola, ya te ayudo yo con la talla", 30))
+  )
+  assert.equal(outcome, "duplicate")
+  assert.equal(
+    db.table("crm_interactions").filter((r) => r.channel_message_id === "echo:wamid.echo-1").length,
+    1
+  )
 })
 
 test("a message to someone the CRM has never seen is not tracked", async () => {

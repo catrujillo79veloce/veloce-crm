@@ -7,7 +7,10 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { mergeFailure } from "@/lib/contacts/merge-errors"
+import { mergeFailure, missingChatFailure } from "@/lib/contacts/merge-errors"
+import { mergeBlockedMessage } from "@/lib/contacts/merge-preview"
+import { FakeSupabase } from "@/lib/test-support/fake-supabase"
+import { mergeLog, stubClient } from "@/lib/test-support/client-stubs"
 
 test("a user outside the team is told they can't merge", () => {
   assert.equal(mergeFailure({ code: "P0001", message: "permiso denegado" }).status, 403)
@@ -117,12 +120,59 @@ test("two contacts with different WhatsApp, Instagram or Facebook are a 409 that
       details: "whatsapp_phone",
     })
     assert.equal(failure.status, 409, channel)
-    assert.match(failure.error, new RegExp(`tienen ${channel} diferentes`))
-    assert.match(failure.error, /No se cambió nada/)
+    assert.match(failure.error, new RegExp(channel))
+    assert.match(failure.error, /no se pueden fusionar/i)
+    assert.match(failure.error, /No se cambió nada\.$/)
   }
   // Only when the function raised it.
   assert.equal(
     mergeFailure({ code: "XX000", message: "los contactos tienen WhatsApp diferentes" }).status,
     500
   )
+})
+
+test("the 409 for different identifiers gives the same way out as the dialog", () => {
+  assert.equal(
+    mergeFailure({ code: "22023", message: "los contactos tienen WhatsApp diferentes" }).error,
+    `${mergeBlockedMessage(["WhatsApp"])} No se cambió nada.`
+  )
+  assert.match(
+    mergeFailure({ code: "22023", message: "los contactos tienen WhatsApp diferentes" }).error,
+    /quítale el WhatsApp que ya no usa a uno de los dos \(en Editar\) y vuelve a intentar/
+  )
+  assert.equal(
+    mergeFailure({ code: "22023", message: "los contactos tienen Instagram diferentes" }).error,
+    "Son dos cuentas de Instagram distintas, cada una con su chat; no se pueden fusionar. No se cambió nada."
+  )
+  assert.equal(
+    mergeFailure({ code: "22023", message: "los contactos tienen Facebook diferentes" }).error,
+    "Son dos cuentas de Facebook distintas, cada una con su chat; no se pueden fusionar. No se cambió nada."
+  )
+})
+
+// --- a send from the inbox to a chat merged away ----------------------------
+
+// Made-up ids.
+const REMOVED = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+const KEPT = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+
+test("sending to a chat merged away is a 409 that says to reload, not a 404", async () => {
+  const { client, rpcCalls } = stubClient(new FakeSupabase(), { rpc: mergeLog({ [REMOVED]: KEPT }) })
+  assert.deepEqual(await missingChatFailure(client, REMOVED), {
+    status: 409,
+    error: "Este chat se fusionó con otro; recarga la bandeja para responder.",
+  })
+  assert.deepEqual(rpcCalls, [{ fn: "crm_contact_merged_into", args: { p_id: REMOVED } }])
+})
+
+test("sending to a contact that is gone and never merged is still a 404", async () => {
+  const { client } = stubClient(new FakeSupabase(), { rpc: mergeLog({}) })
+  assert.deepEqual(await missingChatFailure(client, REMOVED), {
+    status: 404,
+    error: "Contacto no encontrado",
+  })
+  // A lookup that fails, or an id that is not one, is a 404 too.
+  const { client: broken } = stubClient(new FakeSupabase())
+  assert.equal((await missingChatFailure(broken, REMOVED)).status, 404)
+  assert.equal((await missingChatFailure(client, 42)).status, 404)
 })

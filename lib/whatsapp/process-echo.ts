@@ -17,6 +17,8 @@
 
 import { isAdminPhone } from "@/lib/ai/escalation"
 import { pauseAIForContact } from "@/lib/ai/should-reply"
+import { describeDbError } from "@/lib/contacts/identity"
+import { saveInboundInteraction } from "@/lib/contacts/ingest"
 import type { BusinessAppEcho } from "@/lib/integrations/telnyx"
 import type { createAdminClient } from "@/lib/supabase/admin"
 import { normalizePhone } from "@/lib/utils"
@@ -95,32 +97,51 @@ export async function processBusinessAppEcho(
   const automatic =
     mayBeAutomatic && (await isAutomatic(supabase, echo, contactIds, sleep))
 
-  const { error } = await supabase.from("crm_interactions").insert({
-    contact_id: contactIds[0],
-    type: "whatsapp_message",
-    direction: "outbound",
-    body: echo.text,
-    channel_message_id: `echo:${echo.messageId}`,
-    channel_metadata: {
-      ...(automatic ? { automated: true } : { human_reply: true }),
-      via: "whatsapp_business_app",
-      provider: "telnyx",
+  // A merge of duplicate contacts can delete the contact found above while
+  // this is in flight (23503): the customer's contacts are then looked up
+  // again and the message saved on the one that took over this number.
+  let copies = contactIds
+  const saved = await saveInboundInteraction(
+    supabase,
+    {
+      contact_id: contactIds[0],
+      type: "whatsapp_message",
+      direction: "outbound",
+      body: echo.text,
+      channel_message_id: `echo:${echo.messageId}`,
+      channel_metadata: {
+        ...(automatic ? { automated: true } : { human_reply: true }),
+        via: "whatsapp_business_app",
+        provider: "telnyx",
+      },
+      occurred_at: echo.occurredAt,
     },
-    occurred_at: echo.occurredAt,
-  })
+    {
+      label: "Echo",
+      refindContact: async () => {
+        const current = await contactsFor(supabase, phone)
+        // The old ids too: if the lookup fails, the copies still alive are
+        // paused all the same (a deleted one is a no-op).
+        copies = Array.from(new Set([...current, ...contactIds]))
+        return current[0] ?? null
+      },
+    }
+  )
 
-  if (error) {
-    if (error.code === "23505") return "duplicate"
-    console.error("[Echo] Could not save the message:", error)
-    return "skipped"
+  if (saved.status === "duplicate") return "duplicate"
+  if (saved.status === "lost") {
+    console.error("[Echo] Could not save the message:", describeDbError(saved.error))
   }
 
-  if (automatic) return "automatic"
+  if (automatic) return saved.status === "saved" ? "automatic" : "skipped"
 
-  // A customer can exist twice (two of their messages creating the contact at
-  // the same moment). Pause every copy: the next message may land on either.
-  await Promise.all(contactIds.map((id) => pauseAIForContact(supabase, id)))
-  return "saved"
+  // A person wrote: the bot steps back even when the message could not be
+  // saved, since a pause never hurts then and missing it lets the bot talk
+  // over them. A customer can exist twice (two of their messages creating the
+  // contact at the same moment): every copy is paused, the next message may
+  // land on either.
+  await Promise.all(copies.map((id) => pauseAIForContact(supabase, id)))
+  return saved.status === "saved" ? "saved" : "skipped"
 }
 
 /**

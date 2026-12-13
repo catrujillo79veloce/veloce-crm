@@ -18,7 +18,7 @@ pago ni teléfonos personales. El repositorio es público mientras no se cambie.
 - No manejar llaves ni contraseñas por él: se le guía paso a paso.
 - En textos públicos no poner su nombre; al describir el centro de entrenamiento
   no mencionar la marca del simulador.
-- Antes de publicar: `npx tsc --noEmit` y `npm test` (unas 200 pruebas, `tsx --test`).
+- Antes de publicar: `npx tsc --noEmit` y `npm test` (unas 350 pruebas, `tsx --test`).
   `next build` local falla por las fuentes de Google sin red; confiar en la
   vista previa de Vercel.
 
@@ -96,12 +96,30 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
   `lib/whatsapp/app-greeting.ts`). Vigilar: `select coalesce(channel_metadata->>'automated','persona'), count(*) from crm_interactions where channel_message_id like 'echo:%' group by 1`.
 - Antes de enviar, el bot vuelve a mirar si sigue permitido (`replyStillWanted`):
   si una persona escribió mientras la IA pensaba, no envía.
-- **Contactos repetidos** (un cliente nuevo que manda dos mensajes seguidos
-  queda guardado dos veces; no hay índice único): el filtro, la revisión final,
-  el historial, las notas de voz del equipo, el interruptor de la bandeja
-  (`lib/inbox/bot-switch.ts`), las pausas y la respuesta deslizando a un aviso
-  miran todas las copias del teléfono (`customerCopies` en `reply-guards.ts`).
-  Responde una sola ejecución: la del mensaje más nuevo entre copias.
+- **Contactos repetidos: ya no puede haber** (desde el 13-dic, migraciones 008 y
+  009). Antes, un cliente nuevo que mandaba dos mensajes seguidos quedaba guardado
+  dos veces, e Instagram duplicaba porque Meta entrega cada evento dos veces. 009
+  fusionó los 34 pares que había y creó índices únicos en `crm_contacts`:
+  `crm_whatsapp_key(whatsapp_phone)`, `instagram_id` y `facebook_id`. La clave de
+  WhatsApp tiene su gemela en TypeScript, `whatsappKey` en
+  `lib/contacts/identity.ts`, y las dos deben dar lo mismo: los casos compartidos
+  están en `lib/contacts/whatsapp-key-cases.ts` y la prueba avisa si se separan.
+  Cada camino que crea un contacto (webhooks, Lead Ads, formulario web, CRM)
+  atrapa el 23505: vuelve a buscar el contacto y usa el que ganó la carrera
+  (`lib/contacts/ingest.ts`). Si no lo halla, avisa «Mensaje perdido»; nunca lo
+  pierde en silencio. El 23503 de un contacto borrado por una fusión en medio se
+  reintenta una vez.
+  Fusionar: `crm_merge_contacts` (SQL; la usa el diálogo del CRM). Mueve TODAS
+  las tablas hijas, que descubre por sus llaves foráneas, y guarda un respaldo
+  completo en `crm_contact_merges` (con RLS y sin permisos para la API).
+  `crm_contact_merged_into` redirige los enlaces viejos `/contacts/<id>`.
+  Rechaza fusionar dos contactos con WhatsApp, Instagram o Facebook distintos.
+  El código que mira todas las copias (`customerCopies` en `reply-guards.ts`)
+  sigue ahí, pero ya no debería encontrar copias. Vigilar que no vuelvan:
+  `select crm_whatsapp_key(whatsapp_phone), count(*) from crm_contacts group by 1 having count(*) > 1`
+  (debe dar 0 filas). **No volver a una versión anterior al commit que trajo
+  `lib/contacts/identity.ts` sin antes borrar los tres índices**
+  (`crm_contacts_*_unique`): ese código no atrapa el 23505 y perdería mensajes.
 - **Cada envío sale por el número con el que habla el cliente**
   (`lib/whatsapp/customer-route.ts`): si su último mensaje llegó por el 305, sale
   por Telnyx; si llegó al número viejo, por Meta. La ventana de 24 h es por
@@ -172,17 +190,19 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
    Telnyx no tienen techo durante una caída larga y agrupan por tipo, no por
    cliente; no se sabe qué forma trae el aviso asíncrono de no entregado
    (`message.finalized`); un envío que Telnyx entrega pero responde después de
-   15 s queda como fallido; si un cliente manda foto y texto y queda guardado
-   dos veces, la respuesta única puede no ver la foto; si la tienda escribe
+   15 s queda como fallido; si la tienda escribe
    primero un texto largo y el cliente contesta en menos de ~7 s, la pausa
-   llega ~27 s tarde y el bot puede contestar encima; `samePhoneGroups`
-   (`customer-route.ts`) no une una copia "CO." con una de 16 dígitos sin
-   convertir (solo pasa tras un rollback).
+   llega ~27 s tarde y el bot puede contestar encima.
+   Instagram: Meta entrega cada mensaje DOS veces (desde mediados de octubre,
+   todos). Ya no duplica contactos ni respuestas, pero fotos y audios se
+   procesan dos veces (costo doble de transcripción). Revisar en el panel de
+   Meta si la app quedó suscrita dos veces al webhook de Instagram.
+   Menor, ya existía: `is_crm_team_member()` no fija su `search_path`; las
+   funciones nuevas sí (`public, pg_temp`).
    Revisiones completas: carpeta de notas compartidas de las sesiones
    (`revision-ronda2-2026-12-13.md`).
 3. **Estabilidad, parte delicada:** guardar el mensaje entrante antes de
-   transcribir/analizar y responder 500 si no se guardó; índices únicos + upsert
-   para no duplicar contactos; evitar citas dobles en la agenda (hoy se revisa y
+   transcribir/analizar y responder 500 si no se guardó; evitar citas dobles en la agenda (hoy se revisa y
    luego se inserta); pasar el bucket `crm-media` a privado con URLs firmadas;
    registrar el estado de entrega de los mensajes salientes (hoy no se guarda el
    id ni los fallos asíncronos de Meta).

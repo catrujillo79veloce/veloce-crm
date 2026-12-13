@@ -8,7 +8,12 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { formFromContact, editableContact, type ContactFormData } from "@/lib/contacts/contact-form"
+import {
+  formFromContact,
+  editableContact,
+  type ContactFormData,
+  type EditableContact,
+} from "@/lib/contacts/contact-form"
 import {
   CHANGED_MEANWHILE,
   insertContact,
@@ -209,6 +214,77 @@ test("editing a contact deleted meanwhile says it no longer exists", async () =>
     error: "Este contacto ya no existe; los cambios no se guardaron.",
     existingContactId: undefined,
   })
+})
+
+// --- a page loaded before the form sent `original` --------------------------
+
+test("an edit from an older page (no original) saves the whole form, as before", async () => {
+  const fake = db()
+  row(fake, BETO)!.assigned_to = "member-1"
+  // What that page sends: every field as shown, with the user's edits.
+  const form: ContactFormData = {
+    ...formFromContact(editableContact(row(fake, BETO)!)),
+    first_name: "Roberto",
+    interests: "ruta, mtb",
+    assigned_to: "",
+  }
+  assert.deepEqual(await saveContactEdit(fake.client, BETO, form, undefined), { success: true })
+  const saved = row(fake, BETO)!
+  assert.equal(saved.first_name, "Roberto")
+  assert.equal(saved.last_name, "Ejemplo")
+  assert.equal(saved.whatsapp_phone, "+573001110050")
+  assert.deepEqual(saved.interests, ["ruta", "mtb"])
+  assert.equal(saved.assigned_to, "member-1")
+})
+
+test("an original without the expected shape is treated as missing, never a crash", async () => {
+  for (const original of [null, {}, { ...editableContact(contact({ first_name: "Beto" })), interests: "ruta" }]) {
+    const fake = db()
+    const form = { ...formFromContact(editableContact(row(fake, BETO)!)), last_name: "Nuevo" }
+    const result = await saveContactEdit(fake.client, BETO, form, original as unknown as EditableContact)
+    assert.deepEqual(result, { success: true }, JSON.stringify(original))
+    assert.equal(row(fake, BETO)!.last_name, "Nuevo")
+  }
+})
+
+test("an edit from an older page on a contact merged away points to the one that kept it", async () => {
+  const { client } = stubClient(db(), { rpc: mergeLog({ [MERGED]: BETO }) })
+  const form = { ...formFromContact(editableContact(contact({ id: MERGED, first_name: "Copia" }))), last_name: "X" }
+  const result = await saveContactEdit(client, MERGED, form, undefined)
+  assert.equal(result.success, false)
+  assert.equal(result.existingContactId, BETO)
+})
+
+// --- interests ---------------------------------------------------------------
+
+test("interests a merge added while the form was open survive the user's edit", async () => {
+  const fake = db()
+  row(fake, ANA)!.interests = ["ruta", "mtb"]
+  const { form, original } = editOf(row(fake, ANA)!, { interests: "ruta, mtb, fit" })
+  // A copy with "gravel" is merged into Ana meanwhile.
+  row(fake, ANA)!.interests = ["ruta", "mtb", "gravel"]
+
+  assert.deepEqual(await saveContactEdit(fake.client, ANA, form, original), { success: true })
+  assert.deepEqual(row(fake, ANA)!.interests, ["ruta", "mtb", "gravel", "fit"])
+})
+
+test("an interest the user removed goes, even if a merge added others meanwhile", async () => {
+  const fake = db()
+  row(fake, ANA)!.interests = ["ruta", "mtb"]
+  const { form, original } = editOf(row(fake, ANA)!, { interests: "ruta" })
+  row(fake, ANA)!.interests = ["ruta", "mtb", "gravel"]
+
+  assert.equal((await saveContactEdit(fake.client, ANA, form, original)).success, true)
+  assert.deepEqual(row(fake, ANA)!.interests, ["ruta", "gravel"])
+})
+
+test("interests nobody else touched are saved as the user typed them", async () => {
+  const fake = db()
+  row(fake, ANA)!.interests = ["ruta", "mtb"]
+  const { form, original } = editOf(row(fake, ANA)!, { interests: "mtb, gravel" })
+
+  assert.equal((await saveContactEdit(fake.client, ANA, form, original)).success, true)
+  assert.deepEqual(row(fake, ANA)!.interests, ["mtb", "gravel"])
 })
 
 // --- quick status ----------------------------------------------------------

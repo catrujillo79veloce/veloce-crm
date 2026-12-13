@@ -210,12 +210,14 @@ export async function createContact(
 /**
  * `original` is the contact as the form loaded it (editableContact): only the
  * fields the user changed are written, and only while they still hold those
- * values (lib/contacts/save-contact.ts).
+ * values (lib/contacts/save-contact.ts). A page loaded before this argument
+ * existed calls without it (an action keeps its id across deploys): then the
+ * whole form is saved, as it was then.
  */
 export async function updateContact(
   id: string,
   formData: ContactFormData,
-  original: EditableContact
+  original?: EditableContact
 ): Promise<SaveContactResult> {
   const supabase = createServerSupabaseClient()
   const result = await saveContactEdit(supabase, id, formData, original)

@@ -20,11 +20,13 @@ import {
   findOrCreateWhatsAppContact,
   refindWhatsAppContact,
   saveInboundInteraction,
+  saveSentReply,
   type InboundSave,
 } from "@/lib/contacts/ingest"
 import { findWhatsAppContact } from "@/lib/whatsapp/contact-address"
 import { normalizePhone } from "@/lib/utils"
 import { FakeSupabase, type Row, type FakeOptions } from "@/lib/test-support/fake-supabase"
+import { mergeLog, stubClient } from "@/lib/test-support/client-stubs"
 
 const PHONE = "+573000000101"
 const IG_SENDER = "17840000000000101"
@@ -356,6 +358,101 @@ test("merged away, and the retry finds the message already saved by another run:
   )
   assert.deepEqual(result, { status: "duplicate" })
   assert.equal(db.table("crm_interactions").length, 1)
+  assert.deepEqual(errors, [])
+})
+
+// --- The bot's reply, when the contact is merged while the AI thinks ----------
+
+// crm_contact_merged_into works on uuids (mergedInto ignores anything else).
+const MERGED = "00000000-0000-4000-8000-000000000101"
+const KEEPER = "00000000-0000-4000-8000-000000000102"
+const REPLY_TEXT = "Claro, la tenemos en talla M. ¿Te la aparto?"
+
+function botReply(contactId: string): Row & { contact_id: string } {
+  return {
+    contact_id: contactId,
+    type: "instagram_message",
+    direction: "outbound",
+    body: REPLY_TEXT,
+    channel_metadata: { ai_generated: true },
+  }
+}
+
+/** A database where MERGED is gone (merged into KEEPER) and the merge log says so, or not. */
+function afterMerge(log: Record<string, string>) {
+  const db = fake({ crm_contacts: [{ id: KEEPER, instagram_id: IG_SENDER }] }, { contactForeignKey: true })
+  const { client, rpcCalls } = stubClient(db, { rpc: mergeLog(log) })
+  return { db, client: client as unknown as FakeSupabase["client"], rpcCalls }
+}
+
+test("the bot's reply, its contact merged while the AI thought: saved on the keeper from the merge log", async () => {
+  const { db, client, rpcCalls } = afterMerge({ [MERGED]: KEEPER })
+  let lookups = 0
+  const { result, errors } = await quietly(() =>
+    saveSentReply(client, botReply(MERGED), {
+      label: "Instagram",
+      answering: "mid.customer-1",
+      refindContact: async () => {
+        lookups += 1
+        return null
+      },
+    })
+  )
+  assert.deepEqual(result, { status: "saved", contactId: KEEPER })
+  assert.deepEqual(
+    db.table("crm_interactions").map((m) => [m.contact_id, m.body]),
+    [[KEEPER, REPLY_TEXT]]
+  )
+  assert.deepEqual(rpcCalls, [{ fn: "crm_contact_merged_into", args: { p_id: MERGED } }])
+  assert.equal(lookups, 0, "the merge log answered: no lookup by identifier")
+  assert.deepEqual(errors, [])
+})
+
+test("the bot's reply, merge log silent: found again by the customer's id", async () => {
+  const { db, client } = afterMerge({})
+  const { result } = await quietly(() =>
+    saveSentReply(client, botReply(MERGED), {
+      label: "Instagram",
+      answering: "mid.customer-1",
+      refindContact: async () => (await findContactBySocialId(db.client, "instagram_id", IG_SENDER))?.id ?? null,
+    })
+  )
+  assert.deepEqual(result, { status: "saved", contactId: KEEPER })
+  assert.equal(db.table("crm_interactions")[0].contact_id, KEEPER)
+})
+
+test("the bot's reply that still cannot be saved is logged with its ids, never its text", async () => {
+  const { db, client } = afterMerge({})
+  const { result, errors } = await quietly(() =>
+    saveSentReply(client, botReply(MERGED), {
+      label: "Instagram",
+      answering: "mid.customer-1",
+      refindContact: async () => null,
+    })
+  )
+  assert.equal(result.status, "lost")
+  if (result.status === "lost") assert.equal(result.error.code, "23503")
+  assert.equal(db.table("crm_interactions").length, 0)
+  const logged = errors.join("\n")
+  assert.match(logged, /Reply sent but NOT saved/)
+  assert.ok(logged.includes(MERGED), "names the contact")
+  assert.ok(logged.includes("mid.customer-1"), "names the customer's message it answers")
+  assert.match(logged, /23503/)
+  assert.ok(!logged.includes(REPLY_TEXT), "not the text")
+})
+
+test("the bot's reply on a contact that still exists is saved as is, without asking the merge log", async () => {
+  const { db, client, rpcCalls } = afterMerge({})
+  const { result, errors } = await quietly(() =>
+    saveSentReply(client, botReply(KEEPER), {
+      label: "Instagram",
+      answering: "mid.customer-1",
+      refindContact: async () => null,
+    })
+  )
+  assert.deepEqual(result, { status: "saved", contactId: KEEPER })
+  assert.equal(db.table("crm_interactions").length, 1)
+  assert.deepEqual(rpcCalls, [])
   assert.deepEqual(errors, [])
 })
 

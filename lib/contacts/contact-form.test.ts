@@ -12,6 +12,8 @@ import {
   contactEdit,
   editableContact,
   formFromContact,
+  interestsAfterEdit,
+  isEditableContact,
   newContactRow,
   type ContactFormData,
   type EditableContact,
@@ -99,6 +101,33 @@ test("editableContact keeps only the editable fields, untouched", () => {
   const picked = editableContact({ ...LOADED, id: "x", ai_enabled: false } as EditableContact)
   assert.deepEqual(picked, LOADED)
   assert.equal(editableContact({ first_name: "Ana" }).status, null)
+})
+
+test("isEditableContact accepts what editableContact builds, nothing else", () => {
+  assert.equal(isEditableContact(LOADED), true)
+  assert.equal(isEditableContact(editableContact({})), true)
+  for (const value of [undefined, null, "x", [], {}, { ...LOADED, interests: "ruta" }, { ...LOADED, status: 1 }]) {
+    assert.equal(isEditableContact(value), false, JSON.stringify(value))
+  }
+  const withoutCity: Record<string, unknown> = { ...LOADED }
+  delete withoutCity.city
+  assert.equal(isEditableContact(withoutCity), false)
+})
+
+test("interests: the user's additions and removals on what is stored now", () => {
+  // Nobody else touched them: the list as typed, in the user's order.
+  assert.deepEqual(interestsAfterEdit(["ruta", "mtb"], ["ruta", "mtb"], ["mtb", "fit"]), ["mtb", "fit"])
+  assert.deepEqual(interestsAfterEdit(null, [], ["fit"]), ["fit"])
+  // A merge added "gravel" meanwhile: it stays.
+  assert.deepEqual(
+    interestsAfterEdit(["ruta", "mtb", "gravel"], ["ruta", "mtb"], ["ruta", "mtb", "fit"]),
+    ["ruta", "mtb", "gravel", "fit"]
+  )
+  assert.deepEqual(interestsAfterEdit(["ruta", "mtb", "gravel"], ["ruta", "mtb"], ["ruta"]), ["ruta", "gravel"])
+  // Something added both ways is kept once.
+  assert.deepEqual(interestsAfterEdit(["ruta", "fit"], ["ruta"], ["ruta", "fit"]), ["ruta", "fit"])
+  // Removed meanwhile by someone else, left alone by the user: stays removed.
+  assert.deepEqual(interestsAfterEdit(["mtb"], ["ruta", "mtb"], ["ruta", "mtb", "fit"]), ["mtb", "fit"])
 })
 
 test("a new contact's row has only what was filled in", () => {

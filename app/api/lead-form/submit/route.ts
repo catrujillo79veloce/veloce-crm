@@ -31,7 +31,8 @@ function isRateLimited(ip: string): boolean {
   return false
 }
 
-// Periodic cleanup to prevent memory leaks (run every 10 minutes)
+// Periodic cleanup to prevent memory leaks (run every 10 minutes). Unref'd:
+// it must never be what keeps a process alive (tests import this route).
 setInterval(() => {
   const now = Date.now()
   rateLimitMap.forEach((entry, ip) => {
@@ -39,7 +40,7 @@ setInterval(() => {
       rateLimitMap.delete(ip)
     }
   })
-}, 10 * 60 * 1000)
+}, 10 * 60 * 1000).unref()
 
 // ---------------------------------------------------------------------------
 // Zod validation schema
@@ -190,7 +191,16 @@ export async function POST(request: NextRequest) {
     })
 
     if (leadError) {
-      console.error("[LeadForm] Lead creation failed:", leadError)
+      // Without the lead nobody follows this person up. Say so, so they can
+      // try again, instead of thanking them for something not saved.
+      console.error("[LeadForm] Lead creation failed:", describeDbError(leadError))
+      return NextResponse.json(
+        {
+          success: false,
+          error: "No pudimos guardar tu solicitud. Intenta de nuevo en unos minutos.",
+        },
+        { status: 500 }
+      )
     }
 
     // --- Create interaction ---

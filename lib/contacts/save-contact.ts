@@ -15,8 +15,12 @@ import { isUniqueViolation } from "@/lib/contacts/identity"
 import { findContactWithWhatsApp, whatsappTakenMessage } from "@/lib/contacts/form-conflicts"
 import { mergedInto } from "@/lib/contacts/merged-into"
 import {
+  contactColumns,
   contactEdit,
+  interestsAfterEdit,
+  isEditableContact,
   newContactRow,
+  type ContactEdit,
   type ContactFormData,
   type EditableContact,
 } from "@/lib/contacts/contact-form"
@@ -104,19 +108,57 @@ export async function insertContact(
 /**
  * Save an edit: only the fields the user changed (against `original`, the
  * contact as the form loaded it), and only while each still holds the value
- * the form loaded.
+ * the form loaded; interests combined with what is stored now.
+ *
+ * Without a usable `original` (a form loaded before the form sent it: server
+ * actions keep their id across deploys) the edit is saved as it was then:
+ * every field of the form, unguarded, the assignment untouched. The user's
+ * edit is never lost to a crash.
  */
 export async function saveContactEdit(
   supabase: SupabaseClient,
   id: string,
   form: ContactFormData,
-  original: EditableContact
+  original: EditableContact | null | undefined
 ): Promise<SaveContactResult> {
   const problem = contactFormProblem(form)
   if (problem) return { success: false, error: problem }
 
-  const { changes, expected } = contactEdit(form, original)
+  let edit: ContactEdit
+  if (isEditableContact(original)) {
+    edit = contactEdit(form, original)
+  } else {
+    console.warn("[Contacts] Edit without the contact as loaded (older page): saving every field")
+    edit = { changes: contactColumns(form), expected: {} }
+  }
+  const { changes, expected } = edit
   if (Object.keys(changes).length === 0) return { success: true }
+
+  if (isEditableContact(original) && Array.isArray(changes.interests)) {
+    // Not guarded like the other fields: combined with what is stored now, so
+    // what a merge added while the form was open stays (a contact gone
+    // meanwhile is caught below, when the update matches nothing).
+    const { data: stored, error: readError } = await supabase
+      .from("crm_contacts")
+      .select("interests")
+      .eq("id", id)
+      .maybeSingle()
+    if (readError) {
+      console.error("updateContact interests read error:", readError)
+      return {
+        success: false,
+        error: saveFailedMessage(readError, "No se pudieron guardar los cambios."),
+      }
+    }
+    if (stored) {
+      const now = (stored as { interests?: unknown }).interests
+      changes.interests = interestsAfterEdit(
+        Array.isArray(now) ? now : null,
+        original.interests,
+        changes.interests
+      )
+    }
+  }
 
   let query = supabase
     .from("crm_contacts")

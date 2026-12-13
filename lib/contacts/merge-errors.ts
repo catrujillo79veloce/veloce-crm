@@ -1,10 +1,17 @@
 // ---------------------------------------------------------------------------
-// What the merge dialog tells the team when crm_merge_contacts fails.
+// What the merge dialog tells the team when crm_merge_contacts fails, and what
+// a send from the inbox answers when its chat was merged away.
 //
 // The function runs in one transaction: when the database answers with an
 // error, nothing changed. Postgres's own text (English, technical) is logged,
 // never shown.
 // ---------------------------------------------------------------------------
+
+import type { SupabaseClient } from "@supabase/supabase-js"
+import { mergeBlockedMessage, type IdentifierChannel } from "@/lib/contacts/merge-preview"
+import { mergedInto } from "@/lib/contacts/merged-into"
+
+const CHANNELS: readonly IdentifierChannel[] = ["WhatsApp", "Instagram", "Facebook"]
 
 export interface MergeFailure {
   status: number
@@ -71,10 +78,9 @@ export function mergeFailure(err: DbError | null | undefined): MergeFailure {
   const raised = code === "" || code === "P0001" || code === "P0002" || code === "22023"
   const differing = raised ? /tienen (WhatsApp|Instagram|Facebook) diferentes/i.exec(text) : null
   if (differing) {
-    return {
-      status: 409,
-      error: `Los dos contactos tienen ${differing[1]} diferentes; pueden ser personas distintas. Fusionarlos dejaría a uno sin su ${differing[1]}. No se cambió nada.`,
-    }
+    // The same words, and the same way out, as the dialog's preview.
+    const channel = CHANNELS.find((c) => c.toLowerCase() === differing[1].toLowerCase()) ?? "WhatsApp"
+    return { status: 409, error: `${mergeBlockedMessage([channel])} No se cambió nada.` }
   }
   if (raised && /consigo mismo|mismo contacto|same contact|distinct|distint/i.test(text)) {
     return { status: 400, error: "No puedes fusionar un contacto consigo mismo." }
@@ -94,4 +100,24 @@ export function mergeFailure(err: DbError | null | undefined): MergeFailure {
     error:
       "No se pudo completar la fusión. Recarga la página y revisa los contactos antes de intentar de nuevo.",
   }
+}
+
+export const CHAT_MERGED_MESSAGE =
+  "Este chat se fusionó con otro; recarga la bandeja para responder."
+
+/**
+ * A send from the inbox (app/api/{whatsapp,instagram,facebook}/send) found no
+ * contact. When it was merged into another copy of the customer while the
+ * inbox still showed it, a 409 that says so: the message is not sent to the
+ * other contact behind the operator's back, and the composer keeps the text.
+ * Otherwise the 404 as before.
+ */
+export async function missingChatFailure(
+  supabase: Pick<SupabaseClient, "rpc">,
+  contactId: unknown
+): Promise<MergeFailure> {
+  const keeper = typeof contactId === "string" ? await mergedInto(supabase, contactId) : null
+  return keeper
+    ? { status: 409, error: CHAT_MERGED_MESSAGE }
+    : { status: 404, error: "Contacto no encontrado" }
 }

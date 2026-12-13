@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { createServerSupabaseClient } from "@/lib/supabase/server"
 import { createAdminClient } from "@/lib/supabase/admin"
 import { sendInboxWhatsApp, type InboxMediaKind } from "@/lib/inbox/send-whatsapp"
+import { missingChatFailure } from "@/lib/contacts/merge-errors"
 
 // ---------------------------------------------------------------------------
 // POST - Send outbound WhatsApp message (authenticated CRM users only)
@@ -59,9 +60,12 @@ export async function POST(request: NextRequest) {
       .single()
 
     if (contactError || !contact) {
+      // Merged into another copy of the customer while the inbox showed it:
+      // 409 "recarga la bandeja", never a send to the other contact.
+      const failure = await missingChatFailure(supabase, contactId)
       return NextResponse.json(
-        { success: false, error: "Contacto no encontrado" },
-        { status: 404 }
+        { success: false, error: failure.error },
+        { status: failure.status }
       )
     }
 

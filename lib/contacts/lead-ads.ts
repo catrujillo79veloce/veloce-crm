@@ -13,6 +13,11 @@
 // it from the person's own account), so it may fill what the contact lacks:
 // an empty email and a made-up name. Everything the form brought is kept on
 // the interaction too, so nothing is lost when the contact already had it.
+//
+// A merge of duplicate contacts can delete the contact while this runs: the
+// interaction and the lead then go to the contact that kept its history
+// (crm_contact_merged_into). A lead the database still refuses comes back
+// as "lost", like a contact that could not be saved, so an alert goes out.
 // ---------------------------------------------------------------------------
 
 import type { createAdminClient } from "@/lib/supabase/admin"
@@ -24,6 +29,7 @@ import {
   findOrCreateLeadContact,
   saveInboundInteraction,
 } from "@/lib/contacts/ingest"
+import { mergedInto } from "@/lib/contacts/merged-into"
 import { normalizePhone } from "@/lib/utils"
 
 type AdminClient = ReturnType<typeof createAdminClient>
@@ -33,7 +39,10 @@ export type LeadAdResult =
   | { status: "saved"; contactId: string; existing: boolean }
   /** Another delivery of this lead got there first: nothing done. */
   | { status: "duplicate" }
-  /** The contact could not be saved: the lead is lost unless someone acts. */
+  /**
+   * The contact or the lead could not be saved: the lead is lost unless
+   * someone acts (the webhook sends the alert).
+   */
   | { status: "lost"; error: DbError | null }
 
 export async function saveLeadAdSubmission(
@@ -119,7 +128,13 @@ export async function saveLeadAdSubmission(
     },
     {
       label: "Facebook",
-      refindContact: async () => (await findLeadContact(supabase, { phone, email }))?.id ?? null,
+      // Merged away since it was found: the contact that kept its history
+      // (the form's email may not be the one that contact kept), else
+      // whoever has the form's phone or email now.
+      refindContact: async () =>
+        (await mergedInto(supabase, resolved.id)) ??
+        (await findLeadContact(supabase, { phone, email }))?.id ??
+        null,
     }
   )
   if (claim.status === "duplicate") return { status: "duplicate" }
@@ -127,7 +142,11 @@ export async function saveLeadAdSubmission(
     // The lead matters more than its log line: create it anyway.
     console.error("[Facebook] Interaction creation failed:", describeDbError(claim.error))
   }
-  const contactId = claim.status === "saved" ? claim.contactId : resolved.id
+  // A merge can delete the contact before the lead is saved too (or already
+  // did, when the interaction was lost): the lead goes to the contact that
+  // kept its history.
+  const claimed = claim.status === "saved" ? claim.contactId : resolved.id
+  const contactId = (await mergedInto(supabase, claimed)) ?? claimed
 
   const assignedTo = await opts.pickMember()
 
@@ -151,7 +170,12 @@ export async function saveLeadAdSubmission(
     position: nextPosition,
     score: 0,
   })
-  if (leadError) console.error("[Facebook] Lead creation failed:", leadError)
+  if (leadError) {
+    // No lead, no follow-up: reported like a lost contact, so the alert
+    // tells someone to find it in Meta.
+    console.error("[Facebook] Lead creation failed:", describeDbError(leadError))
+    return { status: "lost", error: leadError }
+  }
 
   // A returning customer keeps the person they already have.
   await assignContactIfUnassigned(supabase, contactId, assignedTo)

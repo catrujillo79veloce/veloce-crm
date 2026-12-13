@@ -37,6 +37,7 @@ import {
   findContactBySocialId,
   findOrCreateContact,
   saveInboundInteraction,
+  saveSentReply,
 } from "@/lib/contacts/ingest"
 import { saveLeadAdSubmission } from "@/lib/contacts/lead-ads"
 import { sendLostMessageAlert, type LostMessage } from "@/lib/contacts/loss-alert"
@@ -517,20 +518,30 @@ async function processMessengerMessages(body: any) {
             }
           }
 
-          await supabase.from("crm_interactions").insert({
-            contact_id: contactId,
-            type: "facebook_message",
-            direction: "outbound",
-            body: messageText,
-            media_url: photoUrl,
-            media_type: photoUrl ? "image" : null,
-            channel_metadata: {
-              ai_generated: true,
-              recipient_id: senderId,
-              ...(photoUrl ? { product_photo: photo?.name } : {}),
+          // If a merge deleted the contact while the AI was thinking, the
+          // reply goes to the contact that took over.
+          await saveSentReply(
+            supabase,
+            {
+              contact_id: contactId,
+              type: "facebook_message",
+              direction: "outbound",
+              body: messageText,
+              media_url: photoUrl,
+              media_type: photoUrl ? "image" : null,
+              channel_metadata: {
+                ai_generated: true,
+                recipient_id: senderId,
+                ...(photoUrl ? { product_photo: photo?.name } : {}),
+              },
+              occurred_at: new Date().toISOString(),
             },
-            occurred_at: new Date().toISOString(),
-          })
+            {
+              label: "Messenger",
+              answering: messageId,
+              refindContact: async () => (await findContact())?.id ?? null,
+            }
+          )
           console.log("[Messenger] AI replied to:", contactId)
         } else {
           console.error("[Messenger] Send failed:", senderId, sent.error)
@@ -598,7 +609,7 @@ async function processLeadgenEvents(body: any) {
       if (result.status === "lost") {
         // The webhook answers 200 whatever happens: Meta will not resend it.
         console.error(
-          "[Facebook] LEAD LOST — contact could not be saved:",
+          "[Facebook] LEAD LOST — contact or lead could not be saved:",
           describeDbError(result.error)
         )
         await alertAdminSystemFailure(
