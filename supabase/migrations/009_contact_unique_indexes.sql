@@ -3,10 +3,17 @@
 -- see crm_merge_contacts in 008); run it only with the owner's yes.
 --
 -- Prerequisites:
---   * 008_contact_dedup.sql applied.
---   * The webhook code that handles 23505/23503 already deployed. Without it,
---     once these indexes exist, a message that loses a creation race is lost.
+--   * 008_contact_dedup.sql applied (it also needs the owner's yes).
+--   * The webhook and form code that handles 23505/23503 already deployed
+--     (parts 2 and 3). Without part 2, once these indexes exist, a message
+--     that loses a creation race is lost. Without part 3
+--     (app/actions/contacts.ts), creating or editing a contact with a
+--     WhatsApp / Instagram / Facebook another contact has shows Postgres's
+--     English error ('duplicate key value violates unique constraint …').
 --   * Preview first: select crm_merge_duplicate_contacts(true);  (always rolls back)
+--     If two copies in a group disagree on another identifier, the merge
+--     stops with 'los contactos tienen … diferentes' and nothing changes:
+--     resolve that pair by hand before running this.
 --
 -- One transaction: merge and index creation must not leave a gap in which a
 -- new duplicate slips in (Instagram delivers events twice). The table lock

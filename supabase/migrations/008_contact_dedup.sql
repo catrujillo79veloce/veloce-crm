@@ -2,19 +2,44 @@
 -- every row of history (with a log that allows undoing it), and the bulk dedup
 -- that 009 runs right before creating the unique indexes.
 --
--- Additive only: new functions, an empty log table, and merge_crm_contacts
--- turned into a thin wrapper. No contact rows change here.
+-- No contact row changes here, but this is NOT purely additive, so it needs
+-- the owner's yes just like 009 (CLAUDE.md: only new functions and indexes go
+-- in without asking). Besides new functions and an empty log table:
+--   * merge_crm_contacts, behind the merge dialog, is replaced: it now moves
+--     all 15 child tables instead of 7 (the other 8 were deleted with the
+--     duplicate), drops repeated leads, rewrites campaign audiences and
+--     refuses two contacts with different WhatsApp / Instagram / Facebook.
+--     PUBLIC and anon lose EXECUTE on it: today anyone holding the public API
+--     key can merge contacts.
+--   * the updated_at triggers (crm_update_timestamp, set_updated_at) keep the
+--     date of a row that a merge only re-points to the keeper.
 --
 -- Security: in schema public, pg_default_acl gives anon/authenticated ALL on
 -- new tables and EXECUTE on new functions, so everything below states its
 -- grants explicitly. A "direct connection" is a SQL session that did not come
 -- through the API: no JWT claims and not the API's login role (authenticator).
+--
+-- Tests: supabase/tests/contact_dedup.sql (synthetic rows, ends in ROLLBACK).
 
 -- ---------------------------------------------------------------------------
--- 1. WhatsApp identity key. Must match whatsappKey() in lib/contacts/identity.ts.
---    Digits only; a 10-digit Colombian mobile (starts with 3) gets "57" in
---    front; "CO.<digits>" (WhatsApp user id) and its legacy digits-only form
---    give the same key. Empty -> NULL, so the row stays out of the index.
+-- 1. WhatsApp identity key. Must give exactly what whatsappKey() in
+--    lib/contacts/identity.ts gives; the shared cases live in
+--    lib/contacts/whatsapp-key-cases.ts and supabase/tests/contact_dedup.sql.
+--    Leading and trailing spaces are ignored. Then:
+--    * a WhatsApp user id (isWhatsAppUserId in lib/utils.ts: two capital
+--      letters, ".", optional "ENT.", letters and digits) whose part after the
+--      prefix is 16 or more digits -> those digits. That is also the key of
+--      the digits-only form such ids were stored in until December 2026, and
+--      no phone has more than 15 digits, so it never takes a phone's key;
+--    * any other user id (with letters, or 15 digits or fewer) -> the id
+--      itself, untouched: no letter is dropped, so two ids never collide, and
+--      it never takes a phone's key (that one is digits only);
+--    * anything else: the digits 0-9 only, with "57" in front of 10 digits
+--      that start with 3 (a Colombian mobile); nothing left -> NULL, so the
+--      row stays out of the unique index.
+--    '[^0-9]', not '\D': with the database's ICU locale '\D' keeps non-ASCII
+--    digits (fullwidth, Arabic-Indic). Bracket ranges compare code points, so
+--    no locale is involved and the TS twin gives the same result.
 --    Executable by every role: unique-index maintenance evaluates it as the
 --    role that inserts or updates the contact.
 -- ---------------------------------------------------------------------------
@@ -26,20 +51,28 @@ parallel safe
 set search_path = pg_catalog
 as $$
   select case
+    when s.v ~ '^[A-Z]{2}\.(ENT\.)?[A-Za-z0-9]{1,128}$' then
+      case when s.rest ~ '^[0-9]{16,}$' then s.rest else s.v end
     when s.d = '' then null
     when length(s.d) = 10 and left(s.d, 1) = '3' then '57' || s.d
     else s.d
   end
-  from (select regexp_replace(coalesce(p_address, ''), '\D', '', 'g') as d) s
+  from (
+    select t.v,
+           regexp_replace(t.v, '^[A-Z]{2}\.(ENT\.)?', '') as rest,
+           regexp_replace(t.v, '[^0-9]', '', 'g') as d
+      from (select btrim(coalesce(p_address, ''), ' ') as v) t
+  ) s
 $$;
 
 comment on function public.crm_whatsapp_key(text) is
-  'Identity key of a WhatsApp address (digits, 57 before a 10-digit mobile, CO. ids = their digits). Twin of whatsappKey() in lib/contacts/identity.ts.';
+  'Identity key of a WhatsApp address: a phone''s digits (57 before a 10-digit mobile); a user id with 16+ digits = those digits, like its legacy digits-only form; any other user id = itself. Twin of whatsappKey() in lib/contacts/identity.ts.';
 
 -- ---------------------------------------------------------------------------
 -- 2. Names the system invents when it has no real one: "Instagram" + "User 123456",
---    "Facebook" + "User 123456", "Cliente" + "oculto …1234", "Usuario …", a
---    first_name that is only a phone or digits, or an empty first_name.
+--    "Facebook" + "User 123456", "Facebook" + "Lead" (a Lead Ads form without
+--    a name), "Cliente" + "oculto …1234", "Usuario …", a first_name that is
+--    only a phone or digits, or an empty first_name.
 -- ---------------------------------------------------------------------------
 create or replace function public.crm_is_placeholder_name(p_first text, p_last text)
 returns boolean
@@ -52,7 +85,7 @@ as $$
     btrim(coalesce(p_first, '')) = ''
     or btrim(p_first) ~ '^\+?\d{6,}$'
     or btrim(btrim(coalesce(p_first, '')) || ' ' || btrim(coalesce(p_last, '')))
-       ~* '^((instagram|facebook) user|cliente oculto|usuario)( |$)'
+       ~* '^((instagram|facebook) (user|lead)|cliente oculto|usuario)( |$)'
     or btrim(btrim(coalesce(p_first, '')) || ' ' || btrim(coalesce(p_last, '')))
        ~* '^(instagram|facebook|cliente|usuario)$'
 $$;
@@ -60,9 +93,10 @@ $$;
 -- ---------------------------------------------------------------------------
 -- 3. Merge log. One row per removed contact: the full deleted row, the keeper
 --    before the merge, the ids (or full rows) of every child row moved and the
---    rows deleted as redundant. keeper_id has no FK on purpose: the log must
---    survive whatever happens to the keeper later. Also serves the redirect
---    from an old /contacts/<id> link (crm_contact_merged_into).
+--    rows deleted as redundant (as they were before the merge). keeper_id has
+--    no FK on purpose: the log must survive whatever happens to the keeper
+--    later. Also serves the redirect from an old /contacts/<id> link
+--    (crm_contact_merged_into).
 --    RLS on with no policies and no grants: only SECURITY DEFINER functions
 --    and the service role read it.
 -- ---------------------------------------------------------------------------
@@ -86,8 +120,49 @@ alter table public.crm_contact_merges enable row level security;
 revoke all on table public.crm_contact_merges from anon, authenticated, public;
 
 -- ---------------------------------------------------------------------------
+-- 4. updated_at triggers. A merge re-points child rows (deals, leads, tasks,
+--    notes, quotes…) to the keeper. That is not an edit, and reports read
+--    updated_at (closed deals of the month, app/actions/analytics.ts): a deal
+--    won months ago must not count again this month. While crm_merge_contacts
+--    moves rows it sets crm.merging = 'on' for its transaction and these
+--    triggers keep the row's old date. Otherwise unchanged: now().
+--    Both are BEFORE UPDATE triggers; TG_OP is checked anyway, since OLD is
+--    NULL on INSERT.
+-- ---------------------------------------------------------------------------
+create or replace function public.crm_update_timestamp()
+returns trigger
+language plpgsql
+as $$
+begin
+  if tg_op = 'UPDATE' and current_setting('crm.merging', true) = 'on' then
+    NEW.updated_at = OLD.updated_at;
+  else
+    NEW.updated_at = now();
+  end if;
+  return NEW;
+end;
+$$;
+
+create or replace function public.set_updated_at()
+returns trigger
+language plpgsql
+set search_path = public, pg_temp
+as $$
+begin
+  if tg_op = 'UPDATE' and current_setting('crm.merging', true) = 'on' then
+    NEW.updated_at = OLD.updated_at;
+  else
+    NEW.updated_at = now();
+  end if;
+  return NEW;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
 -- Internal helper: single-column foreign keys that point at a table. Lets the
--- merge move (and check) every child table, including ones added later.
+-- merge move (and check) every child table, including ones added later. A
+-- multi-column foreign key to crm_contacts or crm_leads is not handled: the
+-- merge refuses to run while one exists (its rows would cascade away).
 -- ---------------------------------------------------------------------------
 create or replace function public.crm_fk_children(p_parent regclass)
 returns table (sch text, tbl text, col text, has_id boolean)
@@ -115,10 +190,19 @@ revoke all on function public.crm_fk_children(regclass) from public, anon, authe
 grant execute on function public.crm_fk_children(regclass) to service_role;
 
 -- ---------------------------------------------------------------------------
--- 4. Merge p_duplicate into p_keeper. Returns
+-- 5. Merge p_duplicate into p_keeper. Returns
 --    {keeper_id, removed_id, moved_counts:{table:n}, dropped_counts:{table:n}}.
---    Errors: 42501 'permiso denegado'; 22023 same/missing ids;
---    P0002 'contacto no encontrado: <id>'.
+--    Errors (nothing changes):
+--      42501 'permiso denegado';
+--      22023 same/missing ids, or 'los contactos tienen WhatsApp diferentes'
+--            (also Instagram / Facebook): two ways to reach the customer,
+--            maybe two people, and the contact keeps only one. Merging would
+--            drop the other in silence: its next message would create a new
+--            contact with the bot on, and replies to the history it brought
+--            would go to the other number. To merge them anyway, first remove
+--            the identifier from one of the two;
+--      P0002 'contacto no encontrado: <id>';
+--      0A000 a multi-column foreign key points at crm_contacts or crm_leads.
 -- ---------------------------------------------------------------------------
 create or replace function public.crm_merge_contacts(
   p_keeper uuid,
@@ -132,6 +216,7 @@ security definer
 set search_path = public
 as $$
 declare
+  c_user_id constant text := '^[A-Z]{2}\.(ENT\.)?[A-Za-z0-9]{1,128}$';
   v_keep crm_contacts%rowtype;
   v_dup crm_contacts%rowtype;
   v_fk record;
@@ -141,14 +226,26 @@ declare
   v_rows jsonb;
   v_n bigint;
   v_ref boolean;
+  v_bad_fk text;
   v_moved jsonb := '{}'::jsonb;
   v_dropped jsonb := '{}'::jsonb;
   v_campaigns jsonb := '[]'::jsonb;
+  v_dup_leads jsonb;
   v_moved_lead_ids uuid[];
   v_dropped_leads jsonb := '[]'::jsonb;
   v_dropped_lead_ids uuid[] := '{}'::uuid[];
   v_old_len int;
   v_new_ids jsonb;
+  v_keep_wa text;
+  v_dup_wa text;
+  v_keep_wa_key text;
+  v_dup_wa_key text;
+  v_wa text;
+  v_wa_is_id boolean;
+  v_phone text;
+  v_keep_unread boolean;
+  v_dup_unread boolean;
+  v_inbox_read_at timestamptz;
   v_keep_off boolean;
   v_dup_off boolean;
   v_keep_paused boolean;
@@ -170,6 +267,21 @@ begin
      and coalesce(auth.role(), '') <> 'service_role'
      and not coalesce(is_crm_team_member(), false) then
     raise exception 'permiso denegado' using errcode = '42501';
+  end if;
+
+  -- The moves below only follow single-column foreign keys
+  -- (crm_fk_children). A multi-column one would neither move nor be checked,
+  -- and the final delete would cascade its rows away.
+  select format('%s (%s)', con.conname, con.conrelid::regclass) into v_bad_fk
+    from pg_constraint con
+   where con.contype = 'f'
+     and con.confrelid in ('public.crm_contacts'::regclass, 'public.crm_leads'::regclass)
+     and cardinality(con.conkey) > 1
+   order by con.conname
+   limit 1;
+  if v_bad_fk is not null then
+    raise exception 'fusión abortada: la llave foránea % tiene varias columnas y crm_merge_contacts no sabe moverla', v_bad_fk
+      using errcode = '0A000';
   end if;
 
   -- a. Two distinct, existing contacts, locked in id order (no deadlock with
@@ -195,6 +307,78 @@ begin
   if not found then
     raise exception 'contacto no encontrado: %', p_duplicate using errcode = 'P0002';
   end if;
+
+  -- Identifiers. The keeper ends up with one WhatsApp, one Instagram and one
+  -- Facebook; if the two copies hold different ones, refuse (see the header).
+  -- The wording avoids "distint…": the CRM reads that as "consigo mismo".
+  v_keep_wa := nullif(v_keep.whatsapp_phone, '');
+  v_dup_wa := nullif(v_dup.whatsapp_phone, '');
+  v_keep_wa_key := crm_whatsapp_key(v_keep_wa);
+  v_dup_wa_key := crm_whatsapp_key(v_dup_wa);
+  if v_keep_wa_key <> v_dup_wa_key then
+    raise exception 'los contactos tienen WhatsApp diferentes'
+      using errcode = '22023', detail = 'whatsapp_phone';
+  end if;
+  if nullif(v_keep.instagram_id, '') <> nullif(v_dup.instagram_id, '') then
+    raise exception 'los contactos tienen Instagram diferentes'
+      using errcode = '22023', detail = 'instagram_id';
+  end if;
+  if nullif(v_keep.facebook_id, '') <> nullif(v_dup.facebook_id, '') then
+    raise exception 'los contactos tienen Facebook diferentes'
+      using errcode = '22023', detail = 'facebook_id';
+  end if;
+
+  -- The same WhatsApp written two ways: keep the form the code writes today
+  -- (normalizePhone): a user id ("CO.…") before its legacy digits-only form,
+  -- "+57…" before "57…". An address without a key (no digits) gives way to
+  -- one that has it.
+  v_wa := case
+    when v_keep_wa is null then v_dup_wa
+    when v_dup_wa is null then v_keep_wa
+    when v_keep_wa_key is null and v_dup_wa_key is not null then v_dup_wa
+    when v_dup_wa_key is null then v_keep_wa
+    when btrim(v_dup_wa, ' ') ~ c_user_id and not btrim(v_keep_wa, ' ') ~ c_user_id then v_dup_wa
+    when btrim(v_keep_wa, ' ') ~ c_user_id then v_keep_wa
+    when left(btrim(v_dup_wa, ' '), 1) = '+' and left(btrim(v_keep_wa, ' '), 1) <> '+' then v_dup_wa
+    else v_keep_wa
+  end;
+
+  -- phone: the keeper's, else the duplicate's; but when the WhatsApp is a
+  -- user id, a phone that is only that id's digits (how the legacy form
+  -- filled phone) is no phone, as upgradeLegacyContact already decided.
+  v_wa_is_id := coalesce(btrim(v_wa, ' ') ~ c_user_id, false);
+  v_phone := case
+    when nullif(v_keep.phone, '') is not null
+         and not (v_wa_is_id and coalesce(crm_whatsapp_key(v_keep.phone) = crm_whatsapp_key(v_wa), false))
+      then v_keep.phone
+    when nullif(v_dup.phone, '') is not null
+         and not (v_wa_is_id and coalesce(crm_whatsapp_key(v_dup.phone) = crm_whatsapp_key(v_wa), false))
+      then v_dup.phone
+  end;
+
+  -- Unread state per copy, with the inbox's own rule (crm_inbox_conversations,
+  -- migration 007): an inbound chat message after inbox_read_at, or any
+  -- inbound one when it is NULL. Read before the rows move.
+  v_keep_unread := exists (
+    select 1 from crm_interactions u
+     where u.contact_id = p_keeper
+       and u.direction = 'inbound'
+       and u.type in ('whatsapp_message', 'facebook_message', 'instagram_message')
+       and (v_keep.inbox_read_at is null or u.occurred_at > v_keep.inbox_read_at)
+  );
+  v_dup_unread := exists (
+    select 1 from crm_interactions u
+     where u.contact_id = p_duplicate
+       and u.direction = 'inbound'
+       and u.type in ('whatsapp_message', 'facebook_message', 'instagram_message')
+       and (v_dup.inbox_read_at is null or u.occurred_at > v_dup.inbox_read_at)
+  );
+
+  -- The duplicate's leads as they are now (contact_id, updated_at), for the
+  -- log of the ones step e drops.
+  select coalesce(jsonb_object_agg(l.id::text, to_jsonb(l)), '{}'::jsonb) into v_dup_leads
+    from crm_leads l
+   where l.contact_id = p_duplicate;
 
   -- c. Child rows that would break a unique constraint once re-pointed: the
   --    keeper already has that tag / is already in that campaign.
@@ -226,6 +410,10 @@ begin
     v_dropped := v_dropped || jsonb_build_object('crm_campaign_recipients', v_rows);
   end if;
 
+  -- From here until the duplicate is gone, re-pointed rows keep their
+  -- updated_at (section 4). Transaction-local; switched off before step i.
+  perform set_config('crm.merging', 'on', true);
+
   -- d. Move every child row, whatever table it lives in.
   for v_fk in select * from crm_fk_children('public.crm_contacts'::regclass) loop
     v_key := case when v_fk.sch = 'public' then v_fk.tbl else v_fk.sch || '.' || v_fk.tbl end
@@ -249,7 +437,8 @@ begin
   end loop;
 
   -- e. A lead that moved over and repeats one the keeper already had (same
-  --    status, created within 10 minutes) and that nothing references.
+  --    status, created within 10 minutes) and that nothing references. The
+  --    log keeps it as it was before the move (the duplicate's contact_id).
   v_moved_lead_ids := array(
     select jsonb_array_elements_text(coalesce(v_moved -> 'crm_leads', '[]'::jsonb))::uuid
   );
@@ -275,7 +464,8 @@ begin
       end loop;
       continue when v_ref;
       delete from crm_leads where id = v_lead.id;
-      v_dropped_leads := v_dropped_leads || jsonb_build_array(to_jsonb(v_lead));
+      v_dropped_leads := v_dropped_leads
+        || jsonb_build_array(coalesce(v_dup_leads -> v_lead.id::text, to_jsonb(v_lead)));
       v_dropped_lead_ids := v_dropped_lead_ids || v_lead.id;
     end loop;
 
@@ -345,6 +535,8 @@ begin
   --    takes them, so a unique index never sees two rows with them.
   delete from crm_contacts where id = p_duplicate;
 
+  perform set_config('crm.merging', 'off', true);
+
   -- i. Merged fields on the keeper.
   --    Bot state (lib/ai/should-reply.ts): ai_enabled=false with no
   --    ai_paused_at is "off by hand" and never expires; with a timestamp it is
@@ -389,12 +581,25 @@ begin
     );
   end if;
 
+  -- inbox_read_at: a message that was unread in either copy stays unread.
+  -- With unread in both, the earlier mark (NULL = never read); with unread in
+  -- one, that copy's mark; with none, the later mark. At worst a message
+  -- already seen shows as unread again, which is harmless; never the reverse.
+  v_inbox_read_at := case
+    when v_keep_unread and v_dup_unread then
+      case when v_keep.inbox_read_at is null or v_dup.inbox_read_at is null then null
+           else least(v_keep.inbox_read_at, v_dup.inbox_read_at) end
+    when v_keep_unread then v_keep.inbox_read_at
+    when v_dup_unread then v_dup.inbox_read_at
+    else greatest(v_keep.inbox_read_at, v_dup.inbox_read_at)
+  end;
+
   update crm_contacts set
     first_name = v_first,
     last_name = v_last,
     email = coalesce(nullif(v_keep.email, ''), nullif(v_dup.email, '')),
-    phone = coalesce(nullif(v_keep.phone, ''), nullif(v_dup.phone, '')),
-    whatsapp_phone = coalesce(nullif(v_keep.whatsapp_phone, ''), nullif(v_dup.whatsapp_phone, '')),
+    phone = v_phone,
+    whatsapp_phone = v_wa,
     facebook_id = coalesce(nullif(v_keep.facebook_id, ''), nullif(v_dup.facebook_id, '')),
     instagram_id = coalesce(nullif(v_keep.instagram_id, ''), nullif(v_dup.instagram_id, '')),
     document_id = coalesce(nullif(v_keep.document_id, ''), nullif(v_dup.document_id, '')),
@@ -422,7 +627,7 @@ begin
     created_at = least(v_keep.created_at, v_dup.created_at),
     -- trg_crm_contacts_updated sets now() anyway, which is never earlier.
     updated_at = greatest(v_keep.updated_at, v_dup.updated_at),
-    inbox_read_at = greatest(v_keep.inbox_read_at, v_dup.inbox_read_at),
+    inbox_read_at = v_inbox_read_at,
     last_admin_notified_at = greatest(v_keep.last_admin_notified_at, v_dup.last_admin_notified_at),
     last_push_notified_at = greatest(v_keep.last_push_notified_at, v_dup.last_push_notified_at)
     -- source and city stay the keeper's.
@@ -452,7 +657,7 @@ revoke all on function public.crm_merge_contacts(uuid, uuid, text) from public, 
 grant execute on function public.crm_merge_contacts(uuid, uuid, text) to authenticated, service_role;
 
 -- ---------------------------------------------------------------------------
--- 5. The old entry point (merge dialog, POST /api/contacts/:id/merge) becomes
+-- 6. The old entry point (merge dialog, POST /api/contacts/:id/merge) becomes
 --    a wrapper. It used to move 7 of the 15 child tables, let the rest
 --    cascade away, and was executable by anon.
 -- ---------------------------------------------------------------------------
@@ -473,7 +678,7 @@ revoke all on function public.merge_crm_contacts(uuid, uuid) from public, anon;
 grant execute on function public.merge_crm_contacts(uuid, uuid) to authenticated, service_role;
 
 -- ---------------------------------------------------------------------------
--- 6. Where a merged-away contact went: follows removed -> keeper (at most 10
+-- 7. Where a merged-away contact went: follows removed -> keeper (at most 10
 --    hops). NULL when the id was never merged.
 -- ---------------------------------------------------------------------------
 create or replace function public.crm_contact_merged_into(p_id uuid)
@@ -517,11 +722,13 @@ revoke all on function public.crm_contact_merged_into(uuid) from public, anon;
 grant execute on function public.crm_contact_merged_into(uuid) to authenticated, service_role;
 
 -- ---------------------------------------------------------------------------
--- 7. Bulk dedup: merge every group that shares a WhatsApp key, then an
+-- 8. Bulk dedup: merge every group that shares a WhatsApp key, then an
 --    instagram_id, then a facebook_id, until none is left (at most 200
 --    merges). Keeper = most crm_interactions, then oldest, then lowest id.
 --    p_dry_run (the default) raises at the end so nothing persists; the
---    summary is in the error message.
+--    summary is in the error message. If two copies in a group disagree on
+--    another identifier, crm_merge_contacts refuses ('los contactos tienen …
+--    diferentes') and everything rolls back: resolve that pair by hand.
 -- ---------------------------------------------------------------------------
 create or replace function public.crm_merge_duplicate_contacts(p_dry_run boolean default true)
 returns jsonb
