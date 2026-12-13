@@ -26,7 +26,7 @@ import { isWhatsAppUserId, normalizePhone } from "@/lib/utils"
 import { historyWithAppGreeting } from "@/lib/whatsapp/app-greeting"
 import {
   findWhatsAppContact,
-  HIDDEN_NUMBER_NAME,
+  hiddenNumberName,
   newWhatsAppContact,
 } from "@/lib/whatsapp/contact-address"
 import { generateAgentResponse } from "@/lib/ai/veloce-agent"
@@ -269,7 +269,7 @@ export async function processWhatsAppMessages(
       const contactName =
         msg.senderName ??
         (isWhatsAppUserId(normalizedPhone)
-          ? `${HIDDEN_NUMBER_NAME.first_name} ${HIDDEN_NUMBER_NAME.last_name}`
+          ? Object.values(hiddenNumberName(normalizedPhone)).join(" ")
           : normalizedPhone)
       // Surface the originating ad in admin notifications
       const messageForAlerts = msg.referral
@@ -335,7 +335,12 @@ export async function processWhatsAppMessages(
 
       // --- Get conversation history for context ---
       // Voice notes the team sent from the inbox: let the bot read them.
-      await transcribeOutboundAudios(supabase, contactId, "whatsapp_message")
+      // On every copy: the bot reads the history of all of them.
+      await transcribeOutboundAudios(
+        supabase,
+        await customerCopies(supabase, contactId, normalizedPhone),
+        "whatsapp_message"
+      )
 
       // Every copy of the customer: a first message saved on a parallel copy
       // belongs to this conversation (looked up again on each read, since

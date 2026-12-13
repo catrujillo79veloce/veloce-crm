@@ -205,6 +205,22 @@ test("the customer's message lands a moment after the greeting: still automatic"
   assert.equal(theContact(db).ai_enabled, true)
 })
 
+test("a returning customer's webhook lands 5 s after the greeting (cold start): still automatic", async () => {
+  // Nothing else waits for a contact that already exists, so the short check
+  // alone must outlast a late webhook; mistaking the greeting for the shop
+  // silences the bot for 30 min.
+  const db = world({ contacts: [contact({ updated_at: at(-3 * 24 * 3600) })], interactions: [] })
+  let waited = 0
+  const sleep = async (ms: number) => {
+    const before = waited
+    waited += ms
+    if (before < 5000 && waited >= 5000) theContact(db).updated_at = at(8)
+    if (before < 12000 && waited >= 12000) db.table("crm_interactions").push(customerMessage())
+  }
+  assert.equal(await processBusinessAppEcho(db.client, appEcho(GREETING, 3), { sleep }), "automatic")
+  assert.equal(theContact(db).ai_enabled, true)
+})
+
 test("yesterday's conversation does not count: over 24 h ago it starts again", async () => {
   const db = world({
     interactions: [

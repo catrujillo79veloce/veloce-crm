@@ -43,11 +43,16 @@ type AdminClient = ReturnType<typeof createAdminClient>
  *
  * TOUCH_WAITS_MS: when nothing of the customer's is saved and the contact was
  * not touched either, look a little longer before concluding the shop wrote
- * first. The two webhooks land almost together: of 29 greetings up to 13 Dec
- * 2026, the customer's landed after the greeting twice, by 0.1–0.2 s.
+ * first. The two webhooks usually land almost together (of 29 greetings up to
+ * 13 Dec 2026 the customer's landed after the greeting twice, by 0.1–0.2 s),
+ * but a cold start or a Telnyx retry can delay one by seconds, and a returning
+ * customer's contact already exists, so nothing else waits for it. Guessing
+ * "the shop wrote first" wrongly silences the bot for 30 min; guessing it late
+ * only delays the pause by a few seconds. Hence ~7 s, still far from the 20 s
+ * of INBOUND_WAITS_MS.
  */
 export const CONTACT_WAITS_MS = [1000, 1000, 2000, 3000]
-export const TOUCH_WAITS_MS = [500, 500, 1000, 1000]
+export const TOUCH_WAITS_MS = [1000, 1000, 2000, 3000]
 export const INBOUND_WAITS_MS = [1000, 1000, 1000, 2000, 2000, 3000, 3000, 3000, 4000]
 
 export interface EchoOptions {
@@ -150,7 +155,12 @@ async function isAutomatic(
       firstAt = await firstCustomerMessageAt(supabase, echoMs, contactIds)
       onItsWay = await customerJustWrote(supabase, echoMs, contactIds)
     }
-    if (!onItsWay && firstAt === null) return false
+    if (!onItsWay && firstAt === null) {
+      // Logged to check the waits against real traffic: a greeting taken for
+      // this would show up here with a customer message right after.
+      console.log("[Telnyx] Business app message: shop wrote first, nothing of the customer's seen")
+      return false
+    }
 
     for (const ms of INBOUND_WAITS_MS) {
       if (firstAt !== null) break

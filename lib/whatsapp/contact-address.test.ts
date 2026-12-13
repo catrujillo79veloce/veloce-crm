@@ -53,13 +53,35 @@ test("only an id past 15 digits has an old form: it can never be a phone", () =>
   assert.equal(legacyUserIdForm("CO.12345"), null)
   assert.equal(legacyUserIdForm("+573001112233"), null)
   assert.deepEqual(whatsappAddressVariants(HIDDEN_ID), [HIDDEN_ID, LEGACY])
-  assert.deepEqual(whatsappAddressVariants("573001112233"), ["+573001112233"])
+  assert.deepEqual(whatsappAddressVariants("573001112233"), ["+573001112233", "573001112233"])
+  // A phone outside Colombia comes in without "+" and the echo names it with
+  // "+": either way, both forms.
+  assert.deepEqual(whatsappAddressVariants("5215512345678"), ["5215512345678", "+5215512345678"])
+  assert.deepEqual(whatsappAddressVariants("+5215512345678"), ["+5215512345678", "5215512345678"])
+})
+
+test("a phone outside Colombia is found from the echo's '+' form and never rewritten", async () => {
+  const contacts: Row[] = [
+    { id: "c-mx", whatsapp_phone: "5215512345678", phone: "5215512345678", first_name: "Lupe", updated_at: "1" },
+  ]
+  const supabase = fakeSupabase({ crm_contacts: contacts })
+  assert.equal(await findWhatsAppContact(supabase, "+5215512345678"), "c-mx")
+  assert.equal(contacts[0].whatsapp_phone, "5215512345678")
+  assert.equal(contacts[0].phone, "5215512345678")
+  assert.equal(contacts[0].first_name, "Lupe")
+})
+
+test("hidden-number customers get names that tell them apart", () => {
+  const a = newWhatsAppContact("CO.11112222333344445555")
+  const b = newWhatsAppContact("CO.99998888777766661234")
+  assert.notEqual(`${a.first_name} ${a.last_name}`, `${b.first_name} ${b.last_name}`)
+  assert.equal(`${b.first_name} ${b.last_name}`, "Cliente oculto …1234")
 })
 
 test("a hidden-number customer gets no fake phone and a readable name", () => {
   assert.deepEqual(newWhatsAppContact(HIDDEN_ID), {
     first_name: "Cliente",
-    last_name: "(número oculto)",
+    last_name: "oculto …4523",
     whatsapp_phone: HIDDEN_ID,
     phone: null,
   })
@@ -103,7 +125,7 @@ test("a contact stored under the old digits is found and upgraded to the id", as
       whatsapp_phone: HIDDEN_ID,
       phone: null,
       first_name: "Cliente",
-      last_name: "(número oculto)",
+      last_name: "oculto …4523",
       updated_at: "1",
     }
   )

@@ -18,7 +18,7 @@ pago ni teléfonos personales. El repositorio es público mientras no se cambie.
 - No manejar llaves ni contraseñas por él: se le guía paso a paso.
 - En textos públicos no poner su nombre; al describir el centro de entrenamiento
   no mencionar la marca del simulador.
-- Antes de publicar: `npx tsc --noEmit` y `npm test` (182 pruebas, `tsx --test`).
+- Antes de publicar: `npx tsc --noEmit` y `npm test` (unas 200 pruebas, `tsx --test`).
   `next build` local falla por las fuentes de Google sin red; confiar en la
   vista previa de Vercel.
 
@@ -88,12 +88,20 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
 - **Excepción: el saludo y el mensaje de ausencia automáticos de la app.** WhatsApp
   no los marca como automáticos; `lib/whatsapp/echo-kind.ts` los reconoce así:
   conversación que empieza (nada enviado en 24 h salvo otros automáticos), sale
-  10 s o menos después del cliente y tiene 60 caracteres o más. Se guardan con
+  8 s o menos después del PRIMER mensaje del cliente y tiene 60 caracteres o
+  más. Si no aparece nada del cliente en ~7 s, la tienda escribió primero y
+  pausa (log "shop wrote first"). Se guardan con
   `channel_metadata.automated = true`, no pausan el bot y el bot los ve con una
   etiqueta para no repetir el saludo (`lib/ai/build-ai-input.ts`,
   `lib/whatsapp/app-greeting.ts`). Vigilar: `select coalesce(channel_metadata->>'automated','persona'), count(*) from crm_interactions where channel_message_id like 'echo:%' group by 1`.
 - Antes de enviar, el bot vuelve a mirar si sigue permitido (`replyStillWanted`):
   si una persona escribió mientras la IA pensaba, no envía.
+- **Contactos repetidos** (un cliente nuevo que manda dos mensajes seguidos
+  queda guardado dos veces; no hay índice único): el filtro, la revisión final,
+  el historial, las notas de voz del equipo, el interruptor de la bandeja
+  (`lib/inbox/bot-switch.ts`), las pausas y la respuesta deslizando a un aviso
+  miran todas las copias del teléfono (`customerCopies` en `reply-guards.ts`).
+  Responde una sola ejecución: la del mensaje más nuevo entre copias.
 - **Cada envío sale por el número con el que habla el cliente**
   (`lib/whatsapp/customer-route.ts`): si su último mensaje llegó por el 305, sale
   por Telnyx; si llegó al número viejo, por Meta. La ventana de 24 h es por
@@ -103,15 +111,20 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
   contactos repetidos, seguimientos y campañas mandan uno solo por teléfono.
   Por eso `WHATSAPP_PROVIDER` no se debe poner: movería los avisos al 305.
 - **Clientes que ocultan su número:** WhatsApp los manda con un código propio
-  ("CO." + dígitos) en vez del teléfono. Se guarda tal cual en `whatsapp_phone`
-  (`phone` vacío, nombre "Cliente (número oculto)") y Telnyx les contesta a ese
-  código. Una sola normalización (`normalizePhone` + `isWhatsAppUserId` en
+  ("CO." + dígitos, el BSUID de Meta) en vez del teléfono. Se guarda tal cual en
+  `whatsapp_phone` (`phone` vacío, nombre "Cliente oculto …1234" con los últimos
+  4 del código, para no confundirlos entre sí) y Telnyx les contesta a ese
+  código (su documentación lo admite en `to`; confirmar con el primer envío
+  real). Una sola normalización (`normalizePhone` + `isWhatsAppUserId` en
   `lib/utils.ts`) y una sola búsqueda (`lib/whatsapp/contact-address.ts`) para
-  entrada, ecos y ruteo. Los que quedaron guardados como 16 dígitos se corrigen
-  solos cuando el cliente vuelve a escribir o la tienda le contesta.
+  entrada y ecos; también encuentra un número extranjero con o sin "+". Los que
+  quedaron guardados como 16 dígitos se corrigen solos cuando el cliente vuelve
+  a escribir o la tienda le contesta. Si se vuelve a una versión anterior al 13
+  de diciembre, esa versión no encuentra los contactos "CO." y crea copias.
 - Fallas de Telnyx avisan (`lib/integrations/send-failures.ts`: llave, saldo,
   perfil, destino rechazado…, con el cliente y su enlace) y `/api/health` revisa
-  llave, saldo y perfil de Telnyx.
+  llave, saldo y perfil de Telnyx. El envío por Telnyx corta a los 15 s (como
+  Meta). El freno de avisos es en memoria, 10 min por tipo.
 - TEMPORAL: `lib/integrations/telnyx-capture.ts` guarda solo los campos de
   identidad de algunos eventos (en `channel_metadata.telnyx_capture` y en
   `crm_app_settings.debug_telnyx_whatsapp_messages`) para arreglar los clientes
@@ -151,11 +164,12 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
    24 h está cerrada (falta plantilla de Meta o notificaciones del CRM, que nadie
    tiene activadas); confirmar que los clientes de los anuncios de reels entran
    por el 305; verificar con tráfico la respuesta deslizando a un aviso bajo
-   Telnyx (además, esa respuesta todavía no pausa el bot).
-   Contactos repetidos: un cliente nuevo que manda dos mensajes seguidos queda
-   guardado dos veces y recibe dos respuestas del bot (`reply-guards.ts` y el
-   filtro miran una sola copia); el apagado manual (`toggle-ai`) apaga una sola
-   copia. El envío por Telnyx no tiene tiempo límite (Meta sí, 15 s).
+   Telnyx. Menores, vistos en la revisión del 13-dic: los avisos de fallos de
+   Telnyx no tienen techo durante una caída larga y agrupan por tipo, no por
+   cliente; no se sabe qué forma trae el aviso asíncrono de no entregado
+   (`message.finalized`); un envío que Telnyx entrega pero responde después de
+   15 s queda como fallido; si un cliente manda foto y texto y queda guardado
+   dos veces, la respuesta única puede no ver la foto.
 3. **Estabilidad, parte delicada:** guardar el mensaje entrante antes de
    transcribir/analizar y responder 500 si no se guardó; índices únicos + upsert
    para no duplicar contactos; evitar citas dobles en la agenda (hoy se revisa y

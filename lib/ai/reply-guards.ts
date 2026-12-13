@@ -12,17 +12,22 @@ type Admin = ReturnType<typeof createAdminClient>
  * transcription yet, so the bot can read what the asesor told the customer
  * before it answers. Done lazily here (when the customer writes back) rather
  * than on send, so sending a voice note stays instant.
+ *
+ * `contactIds`: every copy of the customer on WhatsApp, since the bot reads
+ * the history of all of them.
  */
 export async function transcribeOutboundAudios(
   supabase: Admin,
-  contactId: string,
+  contactIds: string | string[],
   type: string
 ): Promise<void> {
+  const ids = Array.isArray(contactIds) ? contactIds : [contactIds]
+  if (ids.length === 0) return
   try {
     const { data: rows, error } = await supabase
       .from("crm_interactions")
       .select("id, media_url, media_mime")
-      .eq("contact_id", contactId)
+      .in("contact_id", ids)
       .eq("type", type)
       .eq("direction", "outbound")
       .eq("media_type", "audio")

@@ -16,6 +16,7 @@ import {
   ChevronRight,
 } from "lucide-react"
 import { useToast } from "@/components/ui/Toast"
+import { whatsappLink } from "@/lib/utils"
 import NewAppointmentDialog from "./NewAppointmentDialog"
 
 // ---------------------------------------------------------------------------
@@ -355,9 +356,11 @@ function AppointmentRow({
     ? `${a.contact.first_name}${a.contact.last_name ? " " + a.contact.last_name : ""}`
     : "Contacto eliminado"
 
-  const phone = a.contact?.whatsapp_phone ?? a.contact?.phone ?? null
-  const cleanPhone = phone?.replace(/[^\d]/g, "")
-  const waLink = cleanPhone ? `https://wa.me/${cleanPhone}` : null
+  const address = a.contact?.whatsapp_phone ?? a.contact?.phone ?? null
+  // A customer who hides their number has a WhatsApp user id, not a phone:
+  // no wa.me or call link for them (answer from the CRM inbox).
+  const waLink = whatsappLink(address)
+  const phone = waLink ? address : null
 
   const isActive = a.status === "scheduled" || a.status === "confirmed"
 

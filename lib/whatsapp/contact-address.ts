@@ -17,11 +17,19 @@ import { isWhatsAppUserId, normalizePhone } from "@/lib/utils"
 
 type AdminClient = ReturnType<typeof createAdminClient>
 
-/** Name for a customer who hides their number and whose name never came. */
-export const HIDDEN_NUMBER_NAME = {
-  first_name: "Cliente",
-  last_name: "(número oculto)",
-} as const
+/**
+ * Name for a customer who hides their number and whose name never came. It
+ * ends in the id's last four characters: with one shared name, every such
+ * customer would look alike in the inbox and the alerts, and the merge dialog
+ * would offer them to each other as duplicates (same name and city).
+ */
+export function hiddenNumberName(address: string): {
+  first_name: string
+  last_name: string
+} {
+  const tail = address.replace(/[^A-Za-z0-9]/g, "").slice(-4)
+  return { first_name: "Cliente", last_name: `oculto …${tail}` }
+}
 
 /**
  * How the old parser stored this WhatsApp user id (its digits), or null when
@@ -34,12 +42,20 @@ export function legacyUserIdForm(address: string): string | null {
   return digits.length > 15 ? normalizePhone(digits) : null
 }
 
-/** Every stored form that means this address (normalized first). */
+/**
+ * Every stored form that means this address (normalized first). A phone
+ * outside Colombia is stored without "+" when it comes in ("52…") but the
+ * shop's echoes name it with "+" ("+52…"): both forms are the same number.
+ */
 export function whatsappAddressVariants(address: string): string[] {
   const normalized = normalizePhone(address)
   if (!normalized) return []
-  const legacy = legacyUserIdForm(normalized)
-  return legacy ? [normalized, legacy] : [normalized]
+  if (isWhatsAppUserId(normalized)) {
+    const legacy = legacyUserIdForm(normalized)
+    return legacy ? [normalized, legacy] : [normalized]
+  }
+  const other = normalized.startsWith("+") ? normalized.slice(1) : "+" + normalized
+  return other.length > 1 ? [normalized, other] : [normalized]
 }
 
 /** Identity fields of a contact created from a WhatsApp message. */
@@ -49,12 +65,13 @@ export function newWhatsAppContact(
 ): { first_name: string; last_name: string; whatsapp_phone: string; phone: string | null } {
   const hidden = isWhatsAppUserId(address)
   const name = senderName?.trim()
+  const hiddenName = hiddenNumberName(address)
   return {
-    first_name: name ? name.split(" ")[0] : hidden ? HIDDEN_NUMBER_NAME.first_name : address,
+    first_name: name ? name.split(" ")[0] : hidden ? hiddenName.first_name : address,
     last_name: name
       ? name.split(" ").slice(1).join(" ")
       : hidden
-        ? HIDDEN_NUMBER_NAME.last_name
+        ? hiddenName.last_name
         : "",
     whatsapp_phone: address,
     // A user id is not a phone: leave the phone empty rather than fake one.
@@ -81,6 +98,7 @@ export async function findWhatsAppContacts(
   const variants = whatsappAddressVariants(address)
   if (variants.length === 0) return []
   const [normalized] = variants
+  const legacy = legacyUserIdForm(normalized)
 
   const { data, error } = await supabase
     .from("crm_contacts")
@@ -91,8 +109,10 @@ export async function findWhatsAppContacts(
   if (error) console.error("[WhatsApp] Contact lookup failed:", error)
   const rows = (data ?? []) as AddressRow[]
 
+  // Only the old digits-only form of a user id is rewritten; a phone found
+  // under its other form ("52…" / "+52…") is left exactly as it was saved.
   for (const row of rows) {
-    if (row.whatsapp_phone !== normalized) {
+    if (legacy && row.whatsapp_phone === legacy) {
       await upgradeLegacyContact(supabase, row, normalized)
     }
   }
@@ -115,7 +135,7 @@ async function upgradeLegacyContact(
   const legacy = row.whatsapp_phone
   const changes: Record<string, string | null> = { whatsapp_phone: address }
   if (row.phone === legacy) changes.phone = null
-  if (row.first_name === legacy) Object.assign(changes, HIDDEN_NUMBER_NAME)
+  if (row.first_name === legacy) Object.assign(changes, hiddenNumberName(address))
   const { error } = await supabase.from("crm_contacts").update(changes).eq("id", row.id)
   if (error) {
     console.error("[WhatsApp] Could not upgrade a hidden-number contact:", error)
