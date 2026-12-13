@@ -17,7 +17,7 @@
 --
 -- One transaction: merge and index creation must not leave a gap in which a
 -- new duplicate slips in (Instagram delivers events twice). The table lock
--- blocks contact writes for the few milliseconds this takes (~700 rows);
+-- blocks contact writes for the ~1.5 s this takes (measured: 1.3 s of merges, 30 ms of indexes);
 -- webhooks wait and go on. No CONCURRENTLY: it cannot run in a transaction,
 -- and a duplicate created meanwhile would leave an invalid index behind.
 --

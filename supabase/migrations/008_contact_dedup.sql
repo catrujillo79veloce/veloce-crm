@@ -213,7 +213,7 @@ returns jsonb
 language plpgsql
 volatile
 security definer
-set search_path = public
+set search_path = public, pg_temp
 as $$
 declare
   c_user_id constant text := '^[A-Z]{2}\.(ENT\.)?[A-Za-z0-9]{1,128}$';
@@ -666,7 +666,7 @@ returns uuid
 language plpgsql
 volatile
 security invoker
-set search_path = public
+set search_path = public, pg_temp
 as $$
 begin
   perform public.crm_merge_contacts($1, $2, 'dialog');
@@ -686,7 +686,7 @@ returns uuid
 language plpgsql
 stable
 security definer
-set search_path = public
+set search_path = public, pg_temp
 as $$
 declare
   v_current uuid := p_id;
@@ -735,7 +735,7 @@ returns jsonb
 language plpgsql
 volatile
 security definer
-set search_path = public
+set search_path = public, pg_temp
 as $$
 declare
   v_group record;
