@@ -69,6 +69,13 @@ export function mergeFailure(err: DbError | null | undefined): MergeFailure {
   // no_data_found for a contact that is gone). Any other code is a real
   // database error, whatever its text says.
   const raised = code === "" || code === "P0001" || code === "P0002" || code === "22023"
+  const differing = raised ? /tienen (WhatsApp|Instagram|Facebook) diferentes/i.exec(text) : null
+  if (differing) {
+    return {
+      status: 409,
+      error: `Los dos contactos tienen ${differing[1]} diferentes; pueden ser personas distintas. Fusionarlos dejaría a uno sin su ${differing[1]}. No se cambió nada.`,
+    }
+  }
   if (raised && /consigo mismo|mismo contacto|same contact|distinct|distint/i.test(text)) {
     return { status: 400, error: "No puedes fusionar un contacto consigo mismo." }
   }

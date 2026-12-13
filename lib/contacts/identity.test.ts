@@ -19,8 +19,18 @@ import {
   dbErrorSummary,
   isPlaceholderName,
 } from "@/lib/contacts/identity"
+import { WHATSAPP_KEY_CASES } from "@/lib/contacts/whatsapp-key-cases"
 
 // --- whatsappKey -------------------------------------------------------------
+
+test("whatsappKey gives the same key as crm_whatsapp_key for every shared case", () => {
+  for (const [input, key] of WHATSAPP_KEY_CASES) assert.equal(whatsappKey(input), key, String(input))
+})
+
+test("two different hidden-number ids never share a key, and never take a phone's", () => {
+  assert.notEqual(whatsappKey("CO.ENT.AB12"), whatsappKey("CO.XY12"))
+  assert.notEqual(whatsappKey("CO.3000000008"), whatsappKey("+573000000008"))
+})
 
 test("one Colombian mobile, every way it is written, is one key", () => {
   for (const form of [

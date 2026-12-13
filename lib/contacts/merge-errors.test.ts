@@ -108,3 +108,21 @@ test("no message ever carries Postgres's own text", () => {
     assert.ok(!mergeFailure({ code, message: raw }).error.includes("duplicate key"), code)
   }
 })
+
+test("two contacts with different WhatsApp, Instagram or Facebook are a 409 that names it", () => {
+  for (const channel of ["WhatsApp", "Instagram", "Facebook"]) {
+    const failure = mergeFailure({
+      code: "22023",
+      message: `los contactos tienen ${channel} diferentes`,
+      details: "whatsapp_phone",
+    })
+    assert.equal(failure.status, 409, channel)
+    assert.match(failure.error, new RegExp(`tienen ${channel} diferentes`))
+    assert.match(failure.error, /No se cambió nada/)
+  }
+  // Only when the function raised it.
+  assert.equal(
+    mergeFailure({ code: "XX000", message: "los contactos tienen WhatsApp diferentes" }).status,
+    500
+  )
+})

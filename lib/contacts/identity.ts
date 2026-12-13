@@ -34,20 +34,30 @@ export type ContactIdentifier = keyof typeof CONTACT_UNIQUE_INDEXES
  * which the unique index is built on. Both must give exactly the same result
  * for every input; change them together.
  *
- *   - every character that is not 0-9 is dropped;
- *   - 10 digits starting with 3 (a Colombian mobile without its country code)
- *     get "57" in front;
- *   - nothing left → null (the row is not indexed).
+ *   - a WhatsApp user id ("CO.2433…", "US.ENT.1181…": a customer who hides
+ *     their number) whose part after the prefix is 16 digits or more keys to
+ *     those digits, so it shares its key with the digits-only form it was once
+ *     stored in. No phone has more than 15 digits, so it never takes a phone's
+ *     key;
+ *   - any other user id keys to itself, letters and prefix included, so two
+ *     different ids never share a key and an id never takes a phone's key;
+ *   - for everything else every character that is not 0-9 is dropped; 10
+ *     digits starting with 3 (a Colombian mobile without its country code)
+ *     get "57" in front; nothing left → null (the row is not indexed).
  *
- * So "+573001112233", "573001112233" and "3001112233" are one key; so are
- * "52155…" and "+52155…"; and a WhatsApp user id ("CO.2433…", a customer who
- * hides their number) shares its key with the digits-only form it was once
- * stored in. Those ids have 16 digits or more and no phone has more than 15,
- * so an id never takes a phone's key.
+ * So "+573001112233", "573001112233" and "3001112233" are one key, and
+ * "52155…" and "+52155…" are one key. Every case is listed in
+ * whatsapp-key-cases.ts, which the SQL test checks too.
  */
 export function whatsappKey(address: string | null | undefined): string | null {
   if (address === null || address === undefined) return null
-  const digits = String(address).replace(/[^0-9]/g, "")
+  // btrim(…, ' ') in the SQL: only spaces are trimmed.
+  const v = String(address).replace(/^ +| +$/g, "")
+  if (/^[A-Z]{2}\.(?:ENT\.)?[A-Za-z0-9]{1,128}$/.test(v)) {
+    const rest = v.replace(/^[A-Z]{2}\.(?:ENT\.)?/, "")
+    return /^[0-9]{16,}$/.test(rest) ? rest : v
+  }
+  const digits = v.replace(/[^0-9]/g, "")
   if (digits === "") return null
   if (digits.length === 10 && digits.startsWith("3")) return "57" + digits
   return digits
