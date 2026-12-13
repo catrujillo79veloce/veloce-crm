@@ -9,10 +9,8 @@ import {
   DollarSign,
   StickyNote,
   Tag as TagIcon,
-  X,
 } from "lucide-react"
 import {
-  Badge,
   Button,
   Card,
   CardContent,
@@ -107,7 +105,15 @@ export function ContactQuickActions({
     const result = await updateContactStatus(contact.id, newStatus)
     setUpdatingStatus(false)
 
-    if (result.success) {
+    if (result.success && result.appliedTo) {
+      // This contact had been merged into another copy of the customer
+      // meanwhile: "No contactar" went to the one that kept the history.
+      toast(
+        "success",
+        'Este contacto se había fusionado con otro: se marcó "No contactar" en el contacto que quedó.'
+      )
+      router.push(`/contacts/${result.appliedTo}`)
+    } else if (result.success) {
       toast(
         "success",
         `Estado: ${STATUS_OPTIONS.find((o) => o.value === newStatus)?.label}`

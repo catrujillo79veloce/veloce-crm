@@ -1,13 +1,18 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createServerSupabaseClient } from "@/lib/supabase/server"
+import { mergeContactsRequest } from "@/lib/contacts/merge-request"
 
 // ---------------------------------------------------------------------------
 // POST /api/contacts/:id/merge
 // Body: { duplicateId: string }
 //
-// Calls the merge_crm_contacts(keeper, duplicate) Postgres function which
-// atomically re-points all FK rows and deletes the duplicate.
-// :id in the URL is the KEEPER — the contact that survives.
+// Calls crm_merge_contacts(p_keeper, p_duplicate, p_reason) with the user's
+// session (lib/contacts/merge-request.ts). In one transaction it locks both
+// contacts, moves every row that points at the duplicate (messages, leads,
+// quotes, appointments, alerts, tags… any table with a foreign key to
+// crm_contacts), deletes the duplicate, merges its data into the keeper and
+// logs the merge in crm_contact_merges. :id in the URL is the KEEPER — the
+// contact that survives.
 // ---------------------------------------------------------------------------
 
 export async function POST(
@@ -41,39 +46,20 @@ export async function POST(
     }
 
     const body = await request.json().catch(() => ({}))
-    const duplicateId = body?.duplicateId
-    if (!duplicateId || typeof duplicateId !== "string") {
-      return NextResponse.json(
-        { success: false, error: "Se requiere duplicateId" },
-        { status: 400 }
-      )
-    }
-    if (duplicateId === params.id) {
-      return NextResponse.json(
-        { success: false, error: "No puedes fusionar un contacto consigo mismo" },
-        { status: 400 }
-      )
-    }
-
-    // Call the stored procedure
-    const { data, error } = await supabase.rpc("merge_crm_contacts", {
-      keeper_id: params.id,
-      duplicate_id: duplicateId,
-    })
-
-    if (error) {
-      console.error("[Merge] RPC error:", error)
-      return NextResponse.json(
-        { success: false, error: error.message },
-        { status: 500 }
-      )
-    }
-
-    return NextResponse.json({ success: true, keeper_id: data })
+    const { status, body: answer } = await mergeContactsRequest(
+      supabase,
+      params.id,
+      body?.duplicateId
+    )
+    return NextResponse.json(answer, { status })
   } catch (e) {
     console.error("[Merge] Unexpected:", e)
     return NextResponse.json(
-      { success: false, error: "Error interno" },
+      {
+        success: false,
+        error:
+          "No se pudo completar la fusión. Recarga la página y revisa los contactos antes de intentar de nuevo.",
+      },
       { status: 500 }
     )
   }

@@ -2,7 +2,16 @@
 
 import { createServerSupabaseClient } from "@/lib/supabase/server"
 import { revalidatePath } from "next/cache"
-import { normalizePhone } from "@/lib/utils"
+import { isForeignKeyViolation } from "@/lib/contacts/identity"
+import { goneContactMessage } from "@/lib/contacts/merged-into"
+import {
+  insertContact,
+  saveContactEdit,
+  setContactStatus,
+  type SaveContactResult,
+  type StatusResult,
+} from "@/lib/contacts/save-contact"
+import type { ContactFormData, EditableContact } from "@/lib/contacts/contact-form"
 import type {
   Contact,
   ContactSource,
@@ -162,72 +171,13 @@ export async function getContact(id: string): Promise<Contact | null> {
 // createContact
 // ---------------------------------------------------------------------------
 
-interface ContactFormData {
-  first_name: string
-  last_name: string
-  email?: string
-  phone?: string
-  whatsapp_phone?: string
-  source: ContactSource
-  city?: string
-  neighborhood?: string
-  cycling_experience?: string
-  bike_type?: string
-  interests?: string
-  notes?: string
-  status?: ContactStatus
-  assigned_to?: string
-}
-
 export async function createContact(
   formData: ContactFormData
-): Promise<{ success: boolean; id?: string; error?: string }> {
-  // Validation
-  if (!formData.first_name?.trim()) {
-    return { success: false, error: "El nombre es obligatorio" }
-  }
-
-  if (formData.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email)) {
-    return { success: false, error: "El formato de correo no es valido" }
-  }
-
+): Promise<SaveContactResult> {
   const supabase = createServerSupabaseClient()
 
-  const insertData: Record<string, unknown> = {
-    first_name: formData.first_name.trim(),
-    last_name: formData.last_name.trim(),
-    source: formData.source || "manual",
-    city: formData.city?.trim() || "Medellin",
-    status: formData.status || "active",
-  }
-
-  if (formData.email) insertData.email = formData.email.trim().toLowerCase()
-  if (formData.phone) insertData.phone = normalizePhone(formData.phone)
-  if (formData.whatsapp_phone)
-    insertData.whatsapp_phone = normalizePhone(formData.whatsapp_phone)
-  if (formData.neighborhood)
-    insertData.neighborhood = formData.neighborhood.trim()
-  if (formData.cycling_experience)
-    insertData.cycling_experience = formData.cycling_experience
-  if (formData.bike_type) insertData.bike_type = formData.bike_type.trim()
-  if (formData.interests) {
-    insertData.interests = formData.interests
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean)
-  }
-  if (formData.assigned_to) insertData.assigned_to = formData.assigned_to
-
-  const { data, error } = await supabase
-    .from("crm_contacts")
-    .insert(insertData)
-    .select("id")
-    .single()
-
-  if (error) {
-    console.error("createContact error:", error)
-    return { success: false, error: error.message }
-  }
+  const result = await insertContact(supabase, formData)
+  if (!result.success || !result.id) return result
 
   // If there are notes, create a note record
   if (formData.notes?.trim()) {
@@ -241,7 +191,7 @@ export async function createContact(
 
       if (member) {
         await supabase.from("crm_notes").insert({
-          contact_id: data.id,
+          contact_id: result.id,
           body: formData.notes.trim(),
           created_by: member.id,
         })
@@ -250,64 +200,30 @@ export async function createContact(
   }
 
   revalidatePath("/contacts")
-  return { success: true, id: data.id }
+  return { success: true, id: result.id }
 }
 
 // ---------------------------------------------------------------------------
 // updateContact
 // ---------------------------------------------------------------------------
 
+/**
+ * `original` is the contact as the form loaded it (editableContact): only the
+ * fields the user changed are written, and only while they still hold those
+ * values (lib/contacts/save-contact.ts).
+ */
 export async function updateContact(
   id: string,
-  formData: ContactFormData
-): Promise<{ success: boolean; error?: string }> {
-  if (!formData.first_name?.trim()) {
-    return { success: false, error: "El nombre es obligatorio" }
-  }
-
-  if (formData.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email)) {
-    return { success: false, error: "El formato de correo no es valido" }
-  }
-
+  formData: ContactFormData,
+  original: EditableContact
+): Promise<SaveContactResult> {
   const supabase = createServerSupabaseClient()
-
-  const updateData: Record<string, unknown> = {
-    first_name: formData.first_name.trim(),
-    last_name: formData.last_name.trim(),
-    source: formData.source,
-    city: formData.city?.trim() || "Medellin",
-    email: formData.email?.trim().toLowerCase() || null,
-    phone: formData.phone ? normalizePhone(formData.phone) : null,
-    whatsapp_phone: formData.whatsapp_phone
-      ? normalizePhone(formData.whatsapp_phone)
-      : null,
-    neighborhood: formData.neighborhood?.trim() || null,
-    cycling_experience: formData.cycling_experience || null,
-    bike_type: formData.bike_type?.trim() || null,
-    interests: formData.interests
-      ? formData.interests
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean)
-      : [],
-    status: formData.status || "active",
-    assigned_to: formData.assigned_to || null,
-    updated_at: new Date().toISOString(),
+  const result = await saveContactEdit(supabase, id, formData, original)
+  if (result.success) {
+    revalidatePath(`/contacts/${id}`)
+    revalidatePath("/contacts")
   }
-
-  const { error } = await supabase
-    .from("crm_contacts")
-    .update(updateData)
-    .eq("id", id)
-
-  if (error) {
-    console.error("updateContact error:", error)
-    return { success: false, error: error.message }
-  }
-
-  revalidatePath(`/contacts/${id}`)
-  revalidatePath("/contacts")
-  return { success: true }
+  return result
 }
 
 // ---------------------------------------------------------------------------
@@ -496,7 +412,15 @@ export async function createNote(
 
   if (error) {
     console.error("createNote error:", error)
-    return { success: false, error: error.message }
+    // 23503: the contact was merged into another copy (or deleted) while its
+    // page was open.
+    const gone = isForeignKeyViolation(error)
+      ? await goneContactMessage(supabase, contactId)
+      : null
+    return {
+      success: false,
+      error: gone ?? "No se pudo guardar la nota. Intenta de nuevo.",
+    }
   }
 
   revalidatePath(`/contacts/${contactId}`)
@@ -551,25 +475,23 @@ export async function getTeamMembers() {
 // updateContactStatus - quick status change (without full form)
 // ---------------------------------------------------------------------------
 
+/**
+ * On a contact merged away while its page was open, "No contactar" goes to
+ * the contact that kept the customer (appliedTo); other statuses are refused
+ * (lib/contacts/save-contact.ts).
+ */
 export async function updateContactStatus(
   id: string,
   status: ContactStatus
-): Promise<{ success: boolean; error?: string }> {
+): Promise<StatusResult> {
   const supabase = createServerSupabaseClient()
+  const result = await setContactStatus(supabase, id, status)
 
-  const { error } = await supabase
-    .from("crm_contacts")
-    .update({ status, updated_at: new Date().toISOString() })
-    .eq("id", id)
-
-  if (error) {
-    console.error("updateContactStatus error:", error)
-    return { success: false, error: error.message }
+  if (result.success) {
+    revalidatePath(`/contacts/${result.appliedTo ?? id}`)
+    revalidatePath("/contacts")
   }
-
-  revalidatePath(`/contacts/${id}`)
-  revalidatePath("/contacts")
-  return { success: true }
+  return result
 }
 
 // ---------------------------------------------------------------------------

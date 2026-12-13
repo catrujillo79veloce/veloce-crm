@@ -17,6 +17,7 @@ import {
 } from "lucide-react"
 import { cn, formatDateTime } from "@/lib/utils"
 import { Avatar, LoadingSpinner } from "@/components/ui"
+import { useToast } from "@/components/ui/Toast"
 import { createClient } from "@/lib/supabase/client"
 import { useLiveTable } from "@/lib/realtime/useLiveTable"
 import MessageComposer from "./MessageComposer"
@@ -112,6 +113,7 @@ export default function ConversationThread({
 }: ConversationThreadProps) {
   const [messages, setMessages] = useState<Interaction[]>([])
   const [loading, setLoading] = useState(true)
+  const { toast } = useToast()
   const [aiEnabled, setAiEnabled] = useState<boolean>(contact.ai_enabled ?? true)
   const [togglingAi, setTogglingAi] = useState(false)
   const [assignedTo, setAssignedTo] = useState<string | null>(
@@ -139,14 +141,30 @@ export default function ConversationThread({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enabled: next }),
       })
-      const result = await response.json()
-      if (!result.success) {
+      const result = await response.json().catch(() => null)
+      if (!result?.success) {
         setAiEnabled(!next)
-        console.error("Toggle AI failed:", result.error)
+        console.error("Toggle AI failed:", response.status, result?.error)
+        toast(
+          "error",
+          response.status === 404
+            ? "Este contacto ya no existe: la IA no cambió. Recarga la bandeja."
+            : "No se pudo cambiar la IA. Intenta de nuevo."
+        )
+      } else if (result.merged_into) {
+        // The contact had been merged into another copy of the customer:
+        // the switch went to the one that kept the conversation.
+        toast(
+          "warning",
+          next
+            ? "Este chat se fusionó con otro: la IA quedó encendida en el contacto que quedó. Recarga la bandeja."
+            : "Este chat se fusionó con otro: la IA quedó pausada en el contacto que quedó. Recarga la bandeja."
+        )
       }
     } catch (e) {
       setAiEnabled(!next)
       console.error("Toggle AI error:", e)
+      toast("error", "No hubo conexión: la IA no cambió. Intenta de nuevo.")
     } finally {
       setTogglingAi(false)
     }

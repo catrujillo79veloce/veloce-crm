@@ -12,6 +12,10 @@ import {
   Check,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
+import {
+  identifiersLostInMerge,
+  lostIdentifiersWarning,
+} from "@/lib/contacts/merge-preview"
 import { Avatar } from "@/components/ui"
 import type { Contact } from "@/lib/types"
 
@@ -36,6 +40,19 @@ interface MergeContactDialogProps {
   open: boolean
   onClose: () => void
 }
+
+// Everything that moves to the survivor: crm_merge_contacts moves every row
+// that points at the deleted contact, whatever the table.
+const HISTORY_MOVED =
+  "mensajes, leads, ventas, notas, etiquetas, tareas, cotizaciones, citas, reservas, órdenes de taller, bicicletas, avisos y campañas"
+
+// Each identifier is kept once: the survivor's, or the removed one's when
+// the survivor has none (lib/contacts/merge-preview.ts).
+const DATA_KEPT =
+  "Sus datos solo llenan lo que le falte al que sobrevive."
+
+const MERGE_FAILED =
+  "No se pudo completar la fusión. Recarga la página y revisa los contactos antes de intentar de nuevo."
 
 const MATCH_LABEL: Record<string, string> = {
   telefono: "Mismo telefono",
@@ -103,11 +120,26 @@ export default function MergeContactDialog({
     return () => ctl.abort()
   }, [searchQuery, keeperContact.id])
 
+  const removedName = selected
+    ? `${selected.first_name} ${selected.last_name}`.trim()
+    : ""
+  const keeperName = `${keeperContact.first_name} ${keeperContact.last_name}`.trim()
+  const lostWarning = selected
+    ? lostIdentifiersWarning(
+        identifiersLostInMerge(keeperContact, selected),
+        removedName,
+        keeperName
+      )
+    : null
+
   const handleMerge = async () => {
     if (!selected) return
     if (
       !confirm(
-        `Vas a fusionar "${selected.first_name} ${selected.last_name}" dentro de "${keeperContact.first_name} ${keeperContact.last_name}". El primero se ELIMINA y todos sus mensajes, leads, deals, notas y etiquetas pasan al segundo. ¿Continuar?`
+        `Vas a fusionar "${removedName}" dentro de "${keeperName}".\n\n` +
+          `"${removedName}" se ELIMINA y todo su historial pasa a "${keeperName}": ${HISTORY_MOVED}. ${DATA_KEPT}\n\n` +
+          (lostWarning ? `OJO: ${lostWarning}\n\n` : "") +
+          `No se puede deshacer. ¿Continuar?`
       )
     ) {
       return
@@ -120,17 +152,23 @@ export default function MergeContactDialog({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ duplicateId: selected.id }),
       })
-      const d = await res.json()
+      // A gateway error page is not JSON: show our own text, never the raw one.
+      const d = await res.json().catch(() => null)
       if (!d?.success) {
-        setError(d?.error ?? "Error al fusionar")
+        setError(typeof d?.error === "string" && d.error ? d.error : MERGE_FAILED)
       } else {
+        // The removed contact no longer exists: don't leave it selected for
+        // the next time the dialog opens.
+        setSelected(null)
         // Refresh the contact page so the merged data shows
         router.refresh()
         onClose()
       }
     } catch (e) {
       console.error(e)
-      setError("Error de conexion")
+      setError(
+        "No hubo conexión con el servidor. Recarga la página y revisa si los contactos ya se fusionaron antes de intentar de nuevo."
+      )
     } finally {
       setMerging(false)
     }
@@ -161,9 +199,9 @@ export default function MergeContactDialog({
           <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
           <span>
             <strong>{keeperContact.first_name} {keeperContact.last_name}</strong>{" "}
-            sobrevive. El contacto que elijas se ELIMINA, pero sus mensajes,
-            leads, deals, notas y etiquetas se mueven al sobreviviente. No se
-            puede deshacer.
+            sobrevive. El contacto que elijas se ELIMINA, pero todo su
+            historial pasa al sobreviviente: {HISTORY_MOVED}. {DATA_KEPT} No
+            se puede deshacer.
           </span>
         </div>
 
@@ -281,6 +319,15 @@ export default function MergeContactDialog({
                   <p className="text-green-700 text-[10px]">Recibe los datos</p>
                 </div>
               </div>
+              {lostWarning && (
+                <div
+                  role="alert"
+                  className="mt-2 flex gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+                >
+                  <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+                  <span>{lostWarning}</span>
+                </div>
+              )}
             </div>
           )}
 

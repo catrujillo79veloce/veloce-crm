@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createServerSupabaseClient } from "@/lib/supabase/server"
 import { createAdminClient } from "@/lib/supabase/admin"
-import { switchBotForCustomer } from "@/lib/inbox/bot-switch"
+import { switchBotFollowingMerge } from "@/lib/inbox/bot-switch"
 
 // ---------------------------------------------------------------------------
 // POST /api/contacts/:id/toggle-ai
@@ -10,6 +10,11 @@ import { switchBotForCustomer } from "@/lib/inbox/bot-switch"
 // Manually pause or resume the AI auto-reply for a customer: this contact and
 // any copy with the same WhatsApp phone (lib/inbox/bot-switch.ts).
 // Used by the 🤖 toggle in the inbox conversation header.
+//
+// A contact merged away while the inbox still showed it is switched on the
+// contact it was merged into, and the answer says so (merged_into): the
+// operator wants the bot off for that customer, wherever it now lives.
+// 404 only when the contact is gone and was never merged.
 // ---------------------------------------------------------------------------
 
 export async function POST(
@@ -52,9 +57,24 @@ export async function POST(
       )
     }
 
-    await switchBotForCustomer(createAdminClient(), params.id, enabled)
+    const outcome = await switchBotFollowingMerge(createAdminClient(), params.id, enabled)
+    if (!outcome.ok) {
+      return outcome.reason === "not_found"
+        ? NextResponse.json(
+            { success: false, error: "Contacto no encontrado" },
+            { status: 404 }
+          )
+        : NextResponse.json(
+            { success: false, error: "Error interno" },
+            { status: 500 }
+          )
+    }
 
-    return NextResponse.json({ success: true, ai_enabled: enabled })
+    return NextResponse.json({
+      success: true,
+      ai_enabled: enabled,
+      ...(outcome.mergedInto ? { merged_into: outcome.mergedInto } : {}),
+    })
   } catch (error) {
     console.error("[Toggle AI] Unexpected:", error)
     return NextResponse.json(
