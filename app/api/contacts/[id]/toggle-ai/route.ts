@@ -52,7 +52,29 @@ export async function POST(
       )
     }
 
-    await switchBotForCustomer(createAdminClient(), params.id, enabled)
+    // A contact merged away (or deleted) while the inbox still shows it:
+    // switching "it" would change nothing, so say so instead of "done".
+    const admin = createAdminClient()
+    const { data: contact, error: lookupError } = await admin
+      .from("crm_contacts")
+      .select("id")
+      .eq("id", params.id)
+      .maybeSingle()
+    if (lookupError && lookupError.code !== "22P02") {
+      console.error("[Toggle AI] Contact lookup failed:", lookupError)
+      return NextResponse.json(
+        { success: false, error: "Error interno" },
+        { status: 500 }
+      )
+    }
+    if (!contact) {
+      return NextResponse.json(
+        { success: false, error: "Contacto no encontrado" },
+        { status: 404 }
+      )
+    }
+
+    await switchBotForCustomer(admin, params.id, enabled)
 
     return NextResponse.json({ success: true, ai_enabled: enabled })
   } catch (error) {

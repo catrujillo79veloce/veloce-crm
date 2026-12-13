@@ -1,8 +1,9 @@
 "use client"
 
 import React, { useState, useTransition } from "react"
+import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { ArrowLeft } from "lucide-react"
+import { AlertTriangle, ArrowLeft } from "lucide-react"
 import {
   Button,
   Input,
@@ -78,6 +79,13 @@ export function ContactForm({ contact, mode }: ContactFormProps) {
   // Validation
   const [errors, setErrors] = useState<Record<string, string>>({})
 
+  // A save refused because of another contact (same WhatsApp, or this one
+  // was merged into it): stays on screen with a link to that contact.
+  const [conflict, setConflict] = useState<{
+    message: string
+    contactId: string
+  } | null>(null)
+
   function validate(): boolean {
     const errs: Record<string, string> = {}
     if (!firstName.trim()) errs.first_name = "El nombre es obligatorio"
@@ -120,6 +128,7 @@ export function ContactForm({ contact, mode }: ContactFormProps) {
       status,
     }
 
+    setConflict(null)
     startTransition(async () => {
       if (mode === "create") {
         const result = await createContact(formData)
@@ -127,7 +136,11 @@ export function ContactForm({ contact, mode }: ContactFormProps) {
           toast("success", "Contacto creado exitosamente")
           router.push(`/contacts/${result.id}`)
         } else {
-          toast("error", result.error ?? "Error al crear contacto")
+          const message = result.error ?? "Error al crear contacto"
+          toast("error", message)
+          if (result.existingContactId) {
+            setConflict({ message, contactId: result.existingContactId })
+          }
         }
       } else {
         const result = await updateContact(contact!.id, formData)
@@ -135,7 +148,11 @@ export function ContactForm({ contact, mode }: ContactFormProps) {
           toast("success", "Contacto actualizado")
           router.push(`/contacts/${contact!.id}`)
         } else {
-          toast("error", result.error ?? "Error al actualizar contacto")
+          const message = result.error ?? "Error al actualizar contacto"
+          toast("error", message)
+          if (result.existingContactId) {
+            setConflict({ message, contactId: result.existingContactId })
+          }
         }
       }
     })
@@ -280,6 +297,24 @@ export function ContactForm({ contact, mode }: ContactFormProps) {
                 placeholder="Notas iniciales sobre el contacto..."
                 rows={3}
               />
+            )}
+
+            {conflict && (
+              <div
+                role="alert"
+                className="flex gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" />
+                <div className="space-y-1">
+                  <p>{conflict.message}</p>
+                  <Link
+                    href={`/contacts/${conflict.contactId}`}
+                    className="font-medium text-amber-900 underline hover:text-amber-950"
+                  >
+                    Abrir ese contacto
+                  </Link>
+                </div>
+              </div>
             )}
           </CardContent>
 

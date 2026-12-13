@@ -1,4 +1,4 @@
-import { notFound } from "next/navigation"
+import { notFound, redirect } from "next/navigation"
 import Link from "next/link"
 import {
   ArrowLeft,
@@ -15,6 +15,7 @@ import {
 import { getTeamMembers } from "@/app/actions/leads"
 import { getTags } from "@/app/actions/tags"
 import { createServerSupabaseClient } from "@/lib/supabase/server"
+import { mergedInto } from "@/lib/contacts/merged-into"
 import { ContactDetailView } from "@/components/contacts/ContactDetailView"
 import MergeContactButton from "@/components/contacts/MergeContactButton"
 import { Button } from "@/components/ui"
@@ -62,7 +63,13 @@ export default async function ContactDetailPage({
       .order("created_at", { ascending: false }),
   ])
 
-  if (!contact) notFound()
+  if (!contact) {
+    // A link to a copy that was merged away (an old alert, an open tab):
+    // show the contact that kept its history.
+    const keeper = await mergedInto(supabase, params.id)
+    if (keeper) redirect(`/contacts/${keeper}`)
+    notFound()
+  }
 
   const bikes: CustomerBike[] = (bikesResp.data ?? []) as CustomerBike[]
 

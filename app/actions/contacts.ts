@@ -3,6 +3,12 @@
 import { createServerSupabaseClient } from "@/lib/supabase/server"
 import { revalidatePath } from "next/cache"
 import { normalizePhone } from "@/lib/utils"
+import { isUniqueViolation } from "@/lib/contacts/identity"
+import {
+  findContactWithWhatsApp,
+  whatsappTakenMessage,
+} from "@/lib/contacts/form-conflicts"
+import { mergedInto } from "@/lib/contacts/merged-into"
 import type {
   Contact,
   ContactSource,
@@ -179,9 +185,57 @@ interface ContactFormData {
   assigned_to?: string
 }
 
+export interface SaveContactResult {
+  success: boolean
+  id?: string
+  error?: string
+  /**
+   * The other contact the error is about (the one that already has that
+   * WhatsApp, or the one this contact was merged into): the form links to it.
+   */
+  existingContactId?: string
+}
+
+type ServerClient = ReturnType<typeof createServerSupabaseClient>
+
+/**
+ * Saving hit a unique index of crm_contacts. The form only writes
+ * whatsapp_phone among the unique identifiers, so it names the contact that
+ * already has that WhatsApp; never Postgres's text.
+ */
+async function alreadyExistsResult(
+  supabase: ServerClient,
+  whatsappPhone: unknown,
+  excludeId?: string
+): Promise<SaveContactResult> {
+  if (typeof whatsappPhone !== "string" || !whatsappPhone) {
+    return {
+      success: false,
+      error: "Ya existe otro contacto con esos datos (búscalo en Contactos o fusiónalos).",
+    }
+  }
+  const existing = await findContactWithWhatsApp(supabase, whatsappPhone, excludeId)
+  return {
+    success: false,
+    error: whatsappTakenMessage(existing),
+    existingContactId: existing?.id,
+  }
+}
+
+/** Any other failed save, in Spanish (the raw error is logged by the caller). */
+function saveFailedMessage(
+  error: { code?: string; message?: string },
+  fallback: string
+): string {
+  if (error.code === "42501" || /row-level security/i.test(error.message ?? "")) {
+    return "No tienes permiso para guardar contactos."
+  }
+  return `${fallback} Intenta de nuevo.`
+}
+
 export async function createContact(
   formData: ContactFormData
-): Promise<{ success: boolean; id?: string; error?: string }> {
+): Promise<SaveContactResult> {
   // Validation
   if (!formData.first_name?.trim()) {
     return { success: false, error: "El nombre es obligatorio" }
@@ -226,7 +280,13 @@ export async function createContact(
 
   if (error) {
     console.error("createContact error:", error)
-    return { success: false, error: error.message }
+    if (isUniqueViolation(error)) {
+      return alreadyExistsResult(supabase, insertData.whatsapp_phone)
+    }
+    return {
+      success: false,
+      error: saveFailedMessage(error, "No se pudo crear el contacto."),
+    }
   }
 
   // If there are notes, create a note record
@@ -260,7 +320,7 @@ export async function createContact(
 export async function updateContact(
   id: string,
   formData: ContactFormData
-): Promise<{ success: boolean; error?: string }> {
+): Promise<SaveContactResult> {
   if (!formData.first_name?.trim()) {
     return { success: false, error: "El nombre es obligatorio" }
   }
@@ -295,14 +355,34 @@ export async function updateContact(
     updated_at: new Date().toISOString(),
   }
 
-  const { error } = await supabase
+  const { data: updated, error } = await supabase
     .from("crm_contacts")
     .update(updateData)
     .eq("id", id)
+    .select("id")
 
   if (error) {
     console.error("updateContact error:", error)
-    return { success: false, error: error.message }
+    if (isUniqueViolation(error)) {
+      return alreadyExistsResult(supabase, updateData.whatsapp_phone, id)
+    }
+    return {
+      success: false,
+      error: saveFailedMessage(error, "No se pudieron guardar los cambios."),
+    }
+  }
+
+  if (!updated || updated.length === 0) {
+    // Nothing matched: the contact is gone, most likely merged into another
+    // copy of the customer while the form was open.
+    const keeper = await mergedInto(supabase, id)
+    return {
+      success: false,
+      error: keeper
+        ? "Este contacto se fusionó con otro mientras lo editabas y los cambios no se guardaron. Abre el otro contacto y vuelve a hacerlos."
+        : "Este contacto ya no existe; los cambios no se guardaron.",
+      existingContactId: keeper ?? undefined,
+    }
   }
 
   revalidatePath(`/contacts/${id}`)

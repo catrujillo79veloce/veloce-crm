@@ -37,6 +37,14 @@ interface MergeContactDialogProps {
   onClose: () => void
 }
 
+// Everything that moves to the survivor: crm_merge_contacts moves every row
+// that points at the deleted contact, whatever the table.
+const HISTORY_MOVED =
+  "mensajes, leads, ventas, notas, etiquetas, tareas, cotizaciones, citas, reservas, órdenes de taller, bicicletas, avisos y campañas"
+
+const MERGE_FAILED =
+  "No se pudo completar la fusión. Recarga la página y revisa los contactos antes de intentar de nuevo."
+
 const MATCH_LABEL: Record<string, string> = {
   telefono: "Mismo telefono",
   email: "Mismo email",
@@ -105,9 +113,13 @@ export default function MergeContactDialog({
 
   const handleMerge = async () => {
     if (!selected) return
+    const removed = `${selected.first_name} ${selected.last_name}`.trim()
+    const keeper = `${keeperContact.first_name} ${keeperContact.last_name}`.trim()
     if (
       !confirm(
-        `Vas a fusionar "${selected.first_name} ${selected.last_name}" dentro de "${keeperContact.first_name} ${keeperContact.last_name}". El primero se ELIMINA y todos sus mensajes, leads, deals, notas y etiquetas pasan al segundo. ¿Continuar?`
+        `Vas a fusionar "${removed}" dentro de "${keeper}".\n\n` +
+          `"${removed}" se ELIMINA y todo su historial pasa a "${keeper}": ${HISTORY_MOVED}.\n\n` +
+          `No se puede deshacer. ¿Continuar?`
       )
     ) {
       return
@@ -120,17 +132,23 @@ export default function MergeContactDialog({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ duplicateId: selected.id }),
       })
-      const d = await res.json()
+      // A gateway error page is not JSON: show our own text, never the raw one.
+      const d = await res.json().catch(() => null)
       if (!d?.success) {
-        setError(d?.error ?? "Error al fusionar")
+        setError(typeof d?.error === "string" && d.error ? d.error : MERGE_FAILED)
       } else {
+        // The removed contact no longer exists: don't leave it selected for
+        // the next time the dialog opens.
+        setSelected(null)
         // Refresh the contact page so the merged data shows
         router.refresh()
         onClose()
       }
     } catch (e) {
       console.error(e)
-      setError("Error de conexion")
+      setError(
+        "No hubo conexión con el servidor. Recarga la página y revisa si los contactos ya se fusionaron antes de intentar de nuevo."
+      )
     } finally {
       setMerging(false)
     }
@@ -161,9 +179,9 @@ export default function MergeContactDialog({
           <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
           <span>
             <strong>{keeperContact.first_name} {keeperContact.last_name}</strong>{" "}
-            sobrevive. El contacto que elijas se ELIMINA, pero sus mensajes,
-            leads, deals, notas y etiquetas se mueven al sobreviviente. No se
-            puede deshacer.
+            sobrevive. El contacto que elijas se ELIMINA, pero todo su
+            historial pasa al sobreviviente: {HISTORY_MOVED}. No se puede
+            deshacer.
           </span>
         </div>
 
