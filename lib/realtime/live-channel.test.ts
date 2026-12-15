@@ -1,9 +1,18 @@
 // ---------------------------------------------------------------------------
 // Tests for the live Realtime subscription (live-channel.ts, behind
-// useLiveTable). The fake client copies what realtime-js 2.103 + phoenix do:
-// channel(name) hands back an existing channel of that name; removing one
-// leaves it at once (canPush is false), so its subscribe callback hears
-// CLOSED before removeChannel's first await, and it leaves the client's list.
+// useLiveTable). The fake client copies what realtime-js 2.103 + phoenix 0.4
+// do, including phoenix's own retries:
+//   - channel(name) hands back an existing channel of that name;
+//   - leaving closes a channel at once (canPush is already false), so its
+//     subscribe callback hears CLOSED before removeChannel's first await;
+//     removeChannel also closes the socket once no channel is left;
+//   - pushes made while the socket is closed wait in its (unbounded) send
+//     buffer and all go out when it opens;
+//   - when the socket closes, every channel errors; phoenix reconnects the
+//     socket (1, 2, 5, 10 s) and, when it opens, rejoins errored channels;
+//   - with the socket up, a channel that errors (dropped, join refused, join
+//     unanswered for 10 s) is rejoined by phoenix's timer (1, 2, 5, 10 s),
+//     which starts over after every good join.
 //
 // The night of 14 December one phone ran a join and a resync every second
 // for minutes after a single reconnect; the first test is that night.
@@ -16,6 +25,7 @@ import assert from "node:assert/strict"
 import type { SupabaseClient } from "@supabase/supabase-js"
 
 import {
+  BACK_REPEAT_MS,
   MAX_BACKOFF_MS,
   MIN_RESYNC_GAP_MS,
   STABLE_MS,
@@ -23,56 +33,224 @@ import {
   type LiveStatus,
 } from "@/lib/realtime/live-channel"
 
-/** How long the server takes to acknowledge a join. */
+/** The socket's handshake. */
+const OPEN_MS = 100
+/** How long the server takes to answer a join. */
 const JOIN_MS = 150
+/** realtime-js's push timeout: a join with no answer by then is TIMED_OUT. */
+const JOIN_TIMEOUT_MS = 10_000
+/** With mode "dropAfterJoin", how long a joined channel lasts. */
+const DROP_AFTER_MS = 300
+/** phoenix's channel rejoin and realtime-js's socket reconnect waits. */
+const phoenixRejoinMs = (tries: number) => [1_000, 2_000, 5_000][tries - 1] ?? 10_000
+const socketReconnectMs = (tries: number) => [1_000, 2_000, 5_000, 10_000][tries - 1] ?? 10_000
 
 type Callback = (state: string, err?: Error) => void
+/** How the server answers joins. */
+type Mode = "accept" | "refuse" | "silent" | "dropAfterJoin"
+
+class FakeSocket {
+  state: "closed" | "connecting" | "open" = "closed"
+  /** Pushes waiting for the socket to open. */
+  buffer: { what: string; send: () => void }[] = []
+  private cleanClose = false
+  private openTimer: ReturnType<typeof setTimeout> | null = null
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private reconnectTries = 0
+  constructor(private readonly rt: FakeRealtime) {}
+
+  isConnected() {
+    return this.state === "open"
+  }
+  /** RealtimeClient.connect: nothing if open or opening. */
+  connect() {
+    if (this.state !== "closed") return
+    this.cleanClose = false
+    this.state = "connecting"
+    this.rt.socketConnects++
+    this.openTimer = setTimeout(() => {
+      this.openTimer = null
+      if (!this.rt.network) {
+        this.state = "closed"
+        this.closed()
+        return
+      }
+      this.state = "open"
+      this.reconnectTries = 0
+      if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+      const queued = this.buffer
+      this.buffer = []
+      queued.forEach((p) => p.send())
+      for (const ch of [...this.rt.channels]) ch.socketOpened()
+    }, OPEN_MS)
+  }
+  push(what: string, send: () => void) {
+    if (this.isConnected()) send()
+    else this.buffer.push({ what, send })
+  }
+  /** The connection dies: the network went, or the server did. */
+  drop() {
+    if (this.state === "closed") return
+    if (this.openTimer) clearTimeout(this.openTimer)
+    this.openTimer = null
+    this.state = "closed"
+    this.closed()
+  }
+  /** A clean close: phoenix does not reconnect after it. */
+  disconnect() {
+    this.cleanClose = true
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+    this.reconnectTimer = null
+    this.drop()
+  }
+  private closed() {
+    for (const ch of [...this.rt.channels]) ch.socketFailed()
+    if (this.cleanClose || this.reconnectTimer) return
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
+      this.reconnectTries++
+      this.connect()
+    }, socketReconnectMs(this.reconnectTries + 1))
+  }
+}
 
 class FakeChannel {
   state = "closed"
   private callback: Callback | null = null
+  private joinRef = 0
+  private joinTimer: ReturnType<typeof setTimeout> | null = null
+  private rejoinTimer: ReturnType<typeof setTimeout> | null = null
+  private rejoinTries = 0
   constructor(
     readonly name: string,
-    private readonly server: FakeRealtime
+    private readonly rt: FakeRealtime
   ) {}
+
   on() {
-    if (this.state !== "closed") throw new Error("cannot add callbacks after subscribe()")
+    if (this.state === "joining" || this.state === "joined") {
+      throw new Error("cannot add callbacks after subscribe()")
+    }
     return this
   }
   subscribe(cb: Callback) {
-    if (this.state !== "closed") throw new Error("tried to subscribe multiple times")
+    if (!this.rt.socket.isConnected()) this.rt.socket.connect()
+    if (this.state !== "closed") return this
     this.callback = cb
-    this.state = "joining"
-    this.server.joins.push(Date.now())
-    setTimeout(() => {
-      if (this.state !== "joining") return
-      if (this.server.refuseJoins) {
-        this.state = "errored"
-        cb("CHANNEL_ERROR", new Error("Too many joins on this socket"))
-        return
-      }
-      this.state = "joined"
-      cb("SUBSCRIBED")
-    }, JOIN_MS)
+    this.join()
     return this
   }
-  /** phoenix leave() with canPush false: the close hooks run right away. */
-  leave() {
+  /** realtime-js unsubscribe → phoenix leave: closes at once. */
+  unsubscribe() {
+    this.resetRejoin()
+    this.cancelJoin()
+    this.state = "leaving"
+    this.rt.socket.push("leave", () => this.rt.wire.push({ at: Date.now(), what: "leave" }))
     this.state = "closed"
+    this.rt.forget(this)
     this.callback?.("CLOSED")
+    return Promise.resolve("ok" as const)
   }
-  /** The server drops the channel (an error, a deploy, a dead socket). */
+  teardown() {
+    this.resetRejoin()
+    this.cancelJoin()
+  }
+  /** The server drops the channel (phx_error). */
   drop() {
+    if (this.state === "closed" || this.state === "leaving") return
+    this.fail("CHANNEL_ERROR", new Error("dropped"))
+  }
+
+  /** The socket closed (triggerChanError) or errored. */
+  socketFailed() {
+    this.resetRejoin()
+    if (this.state === "errored" || this.state === "leaving" || this.state === "closed") return
+    this.fail("CHANNEL_ERROR")
+  }
+  /** The socket opened: errored channels rejoin. */
+  socketOpened() {
+    this.resetRejoin()
+    if (this.state === "errored") this.join()
+  }
+
+  /** phoenix rejoin(): one join push, sent now or when the socket opens. */
+  private join() {
+    this.state = "joining"
+    const ref = ++this.joinRef
+    this.joinTimer = setTimeout(() => this.timedOut(ref), JOIN_TIMEOUT_MS)
+    this.rt.socket.push("join", () => {
+      this.rt.joins.push(Date.now())
+      this.rt.wire.push({ at: Date.now(), what: "join" })
+      setTimeout(() => this.answer(ref), JOIN_MS)
+    })
+  }
+  private answer(ref: number) {
+    if (ref !== this.joinRef || this.state !== "joining" || !this.rt.socket.isConnected()) return
+    if (this.rt.mode === "silent") return
+    this.cancelJoin()
+    if (this.rt.mode === "refuse") {
+      this.state = "errored"
+      if (this.rt.socket.isConnected()) this.scheduleRejoin()
+      this.callback?.("CHANNEL_ERROR", new Error("Too many joins on this socket"))
+      return
+    }
+    this.state = "joined"
+    this.resetRejoin()
+    this.callback?.("SUBSCRIBED")
+    if (this.rt.mode === "dropAfterJoin") {
+      setTimeout(() => {
+        if (this.joinRef === ref && this.state === "joined") this.drop()
+      }, DROP_AFTER_MS)
+    }
+  }
+  private timedOut(ref: number) {
+    if (ref !== this.joinRef || this.state !== "joining") return
+    this.joinTimer = null
+    this.rt.socket.push("leave", () => this.rt.wire.push({ at: Date.now(), what: "leave" }))
     this.state = "errored"
-    this.callback?.("CHANNEL_ERROR", new Error("dropped"))
+    this.joinRef++
+    if (this.rt.socket.isConnected()) this.scheduleRejoin()
+    this.callback?.("TIMED_OUT")
+  }
+  private fail(state: string, err?: Error) {
+    this.cancelJoin()
+    this.joinRef++
+    this.state = "errored"
+    if (this.rt.socket.isConnected()) this.scheduleRejoin()
+    this.callback?.(state, err)
+  }
+  private cancelJoin() {
+    if (this.joinTimer) clearTimeout(this.joinTimer)
+    this.joinTimer = null
+  }
+  /** phoenix Timer.scheduleTimeout: the wait grows when it fires. */
+  private scheduleRejoin() {
+    if (this.rejoinTimer) clearTimeout(this.rejoinTimer)
+    this.rejoinTimer = setTimeout(() => {
+      this.rejoinTimer = null
+      this.rejoinTries++
+      if (this.rt.socket.isConnected() && this.state === "errored") this.join()
+    }, phoenixRejoinMs(this.rejoinTries + 1))
+  }
+  private resetRejoin() {
+    if (this.rejoinTimer) clearTimeout(this.rejoinTimer)
+    this.rejoinTimer = null
+    this.rejoinTries = 0
   }
 }
 
 class FakeRealtime {
   channels: FakeChannel[] = []
+  /** Joins that reached the server, by time. */
   joins: number[] = []
+  /** Everything that reached the server. */
+  wire: { at: number; what: string }[] = []
   removes = 0
-  refuseJoins = false
+  socketConnects = 0
+  mode: Mode = "accept"
+  network = true
+  readonly socket = new FakeSocket(this)
+
   channel(name: string) {
     const existing = this.channels.find((c) => c.name === name)
     if (existing) return existing
@@ -80,31 +258,42 @@ class FakeRealtime {
     this.channels.push(ch)
     return ch
   }
-  removeChannel(ch: FakeChannel) {
+  /** RealtimeClient.removeChannel. */
+  async removeChannel(ch: FakeChannel) {
     this.removes++
-    // Before the first await, as in RealtimeClient.removeChannel.
-    ch.leave()
-    this.channels = this.channels.filter((c) => c !== ch)
-    return Promise.resolve("ok")
+    const status = await ch.unsubscribe()
+    if (status === "ok") ch.teardown()
+    if (this.channels.length === 0) this.socket.disconnect()
+    return status
+  }
+  /** RealtimeClient._remove: by topic. */
+  forget(ch: FakeChannel) {
+    this.channels = this.channels.filter((c) => c.name !== ch.name)
   }
   get current() {
     return this.channels[this.channels.length - 1]
+  }
+  /** Joins queued in the socket's buffer. */
+  get queuedJoins() {
+    return this.socket.buffer.filter((p) => p.what === "join").length
   }
 }
 
 function start(
   t: TestContext,
-  opts: { resync?: () => Promise<void>; pollMs?: number } = {}
+  opts: { resync?: () => Promise<void>; pollMs?: number; mode?: Mode } = {}
 ) {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 0 })
   t.mock.method(console, "warn", () => {})
   const server = new FakeRealtime()
+  if (opts.mode) server.mode = opts.mode
   let visible = true
   let listeners: { back: () => void; online: () => void; offline: () => void } | null = null
   const statuses: LiveStatus[] = []
   const resyncs: number[] = []
-  const stop = startLiveChannel({
+  const live = startLiveChannel({
     client: server as unknown as Pick<SupabaseClient, "channel" | "removeChannel">,
+    socket: server.socket,
     page: {
       visible: () => visible,
       listen(on) {
@@ -125,12 +314,16 @@ function start(
     setStatus: (s) => statuses.push(s),
     pollMs: opts.pollMs ?? 0,
   })
-  t.after(stop)
+  t.after(live.stop)
   return {
     server,
     statuses,
     resyncs,
-    stop,
+    stop: live.stop,
+    requestResync: live.requestResync,
+    get status() {
+      return statuses[statuses.length - 1]
+    },
     /** Moves the fake clock, letting promises settle along the way. */
     async advance(ms: number) {
       for (let done = 0; done < ms; done += 50) {
@@ -148,10 +341,20 @@ function start(
     online() {
       listeners?.online()
     },
+    offline() {
+      listeners?.offline()
+    },
     get listening() {
       return listeners !== null
     },
   }
+}
+
+/** The most joins that reached the server in the same millisecond. */
+function biggestBurst(joins: number[]) {
+  const per = new Map<number, number>()
+  for (const at of joins) per.set(at, (per.get(at) ?? 0) + 1)
+  return Math.max(0, ...Array.from(per.values()))
 }
 
 test("after a reconnect the channel joins once and stays: no join and resync every second", async (t) => {
@@ -160,39 +363,44 @@ test("after a reconnect the channel joins once and stays: no join and resync eve
   assert.equal(live.server.joins.length, 1)
   assert.equal(live.resyncs.length, 1)
 
-  // The phone wakes up with the socket dead: the tab comes back.
-  live.server.current.state = "errored"
+  // The phone locks, the socket dies and comes back with the network.
+  live.hide()
+  live.server.socket.drop()
+  await live.advance(20_000)
   live.back()
   await live.advance(10_000)
 
   assert.equal(live.server.joins.length, 2, "one join for the reconnect, none after")
-  assert.equal(live.server.removes, 1)
   assert.equal(live.server.channels.length, 1)
   assert.equal(live.server.current.state, "joined")
   assert.ok(live.resyncs.length <= 3, `resyncs: ${live.resyncs.length}`)
-  assert.equal(live.statuses[live.statuses.length - 1], "live")
+  assert.equal(live.status, "live")
 
-  // The network comes back too: still one more join only.
+  // The network event comes too, with the channel joined: no rejoin.
+  live.offline()
   live.online()
   await live.advance(10_000)
-  assert.equal(live.server.joins.length, 3)
+  assert.equal(live.server.joins.length, 2)
+  assert.equal(live.status, "live")
 })
 
 test("a real drop of the current channel reconnects, waiting longer each time", async (t) => {
   const live = start(t)
   await live.advance(1_000)
-  live.server.refuseJoins = true
+  live.server.mode = "refuse"
   live.server.current.drop()
   await live.advance(70_000)
 
   const gaps = live.server.joins.slice(1).map((at, i, all) => (i === 0 ? at - 1_000 : at - all[i - 1]))
-  // 1 s, then 2, 4, 8, 16 s, each plus the refused join's JOIN_MS.
+  // 1 s, then 2, 4, 8, 16 s, each plus the refused join's JOIN_MS; phoenix's
+  // own rejoin (1 s after every refusal) adds none.
   assert.deepEqual(
-    gaps.slice(0, 5).map((g) => Math.round(g / 1000)),
-    [1, 2, 4, 8, 16]
+    gaps.map((g) => Math.round(g / 1000)),
+    [1, 2, 4, 8, 16, 30]
   )
   assert.ok(gaps.every((g) => g <= MAX_BACKOFF_MS + JOIN_MS + 50))
   assert.equal(live.statuses.includes("offline"), true)
+  assert.equal(live.server.socketConnects, 1, "letting the channel go kept the socket open")
 })
 
 test("joined but dropped again soon: the wait keeps growing; joined STABLE_MS: it starts over", async (t) => {
@@ -224,6 +432,75 @@ test("joined but dropped again soon: the wait keeps growing; joined STABLE_MS: i
   assert.equal(live.server.joins.length, before + 1)
 })
 
+test("the server drops every channel right after the join: phoenix's rejoin no longer runs one a second", async (t) => {
+  const live = start(t, { mode: "dropAfterJoin" })
+  await live.advance(60_000)
+  // Ours alone: joins at 0.1, 1.55, 4, 8.45, 16.9 and 33.35 s. With phoenix's
+  // rejoin left running it was one about every 1.3 s (45 a minute).
+  assert.ok(live.server.joins.length <= 7, `joins: ${live.server.joins.length}`)
+  assert.ok(live.resyncs.length <= 7, `resyncs: ${live.resyncs.length}`)
+})
+
+test("a join the server never answers: let go at the timeout, retried on the backoff only", async (t) => {
+  const live = start(t, { mode: "silent" })
+  await live.advance(60_000)
+  // 0.1, 11.1, 23.1, 37.1 and 55.1 s; phoenix's rejoin 1 s after each
+  // timeout would have doubled them.
+  assert.equal(live.server.joins.length, 5)
+  assert.notEqual(live.status, "live")
+})
+
+test("the socket down for minutes: the channel waits for it and rejoins once, no pile of joins", async (t) => {
+  const live = start(t)
+  await live.advance(1_000)
+  const channel = live.server.current
+
+  live.server.network = false
+  live.server.socket.drop()
+  await live.advance(150_000)
+  assert.equal(live.server.joins.length, 1, "nothing reached the server")
+  assert.equal(live.server.queuedJoins, 0, "no joins waiting in the socket's buffer")
+  assert.equal(live.status, "offline")
+
+  live.server.network = true
+  await live.advance(15_000)
+  assert.equal(live.server.joins.length, 2, "one rejoin when the socket opened")
+  assert.equal(biggestBurst(live.server.joins), 1)
+  assert.equal(live.server.current, channel, "the same channel, rejoined by phoenix")
+  assert.equal(live.server.removes, 0)
+  assert.equal(live.status, "live")
+})
+
+test("phoenix gets the channel back first: the pending reconnect does not tear it down", async (t) => {
+  const live = start(t)
+  await live.advance(1_000)
+  const channel = live.server.current
+
+  // A blip: the socket reconnects by itself a second later.
+  live.server.socket.drop()
+  await live.advance(40_000)
+  assert.equal(live.server.joins.length, 2)
+  assert.equal(live.server.current, channel)
+  assert.equal(live.server.removes, 0)
+  assert.equal(live.status, "live")
+})
+
+test("back with the socket still down: it is opened now, not after the backoff", async (t) => {
+  const live = start(t)
+  await live.advance(1_000)
+  live.hide()
+  live.server.network = false
+  live.server.socket.drop()
+  await live.advance(60_000)
+
+  live.server.network = true
+  live.back()
+  await live.advance(OPEN_MS + JOIN_MS + 100)
+  assert.equal(live.server.current.state, "joined")
+  assert.equal(live.status, "live")
+  assert.equal(live.server.removes, 0, "the waiting channel rejoined, no new one")
+})
+
 test("resyncs asked for close together run once now and once at the end of the gap", async (t) => {
   const live = start(t)
   await live.advance(1_000)
@@ -240,6 +517,31 @@ test("resyncs asked for close together run once now and once at the end of the g
   assert.equal(live.resyncs.length, 2, "the asks inside the gap become one, at its end")
   assert.ok(live.resyncs[1] - live.resyncs[0] >= MIN_RESYNC_GAP_MS)
   assert.equal(live.server.joins.length, 1, "a joined channel is not rejoined on focus")
+})
+
+test("visibilitychange and focus together count as one return", async (t) => {
+  const live = start(t)
+  await live.advance(10_000)
+  assert.equal(live.resyncs.length, 1)
+
+  live.back()
+  await live.advance(10)
+  live.back()
+  await live.advance(MIN_RESYNC_GAP_MS + 1_000)
+  assert.equal(live.resyncs.length, 2, "one resync, no second pass for the twin event")
+
+  await live.advance(BACK_REPEAT_MS)
+  live.back()
+  await live.advance(100)
+  assert.equal(live.resyncs.length, 3, "a later return still counts")
+})
+
+test("requestResync goes through the same gap", async (t) => {
+  const live = start(t)
+  await live.advance(10_000)
+  for (let i = 0; i < 5; i++) live.requestResync()
+  await live.advance(MIN_RESYNC_GAP_MS + 1_000)
+  assert.equal(live.resyncs.length, 3, "the first, one now, one at the end of the gap")
 })
 
 test("a slow resync is not started twice, and one more pass follows it", async (t) => {
@@ -287,4 +589,18 @@ test("stop removes the channel, and nothing joins or resyncs afterwards", async 
   await live.advance(120_000)
   assert.equal(live.server.joins.length, joins)
   assert.equal(live.resyncs.length, resyncs)
+})
+
+test("stop while the socket is down: no reconnect, no join afterwards", async (t) => {
+  const live = start(t)
+  await live.advance(1_000)
+  live.server.network = false
+  live.server.socket.drop()
+  await live.advance(5_000)
+  live.stop()
+  live.server.network = true
+  const joins = live.server.joins.length
+  await live.advance(60_000)
+  assert.equal(live.server.channels.length, 0)
+  assert.equal(live.server.joins.length, joins)
 })

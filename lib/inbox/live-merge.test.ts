@@ -1,0 +1,131 @@
+// Tests for live-merge.ts: a resync's snapshot keeps what realtime
+// delivered while it was being read.
+//
+//   npm test
+
+import { test } from "node:test"
+import assert from "node:assert/strict"
+
+import { ArrivalLog, mergeConversations, mergeThread } from "@/lib/inbox/live-merge"
+import type { ConversationSummary } from "@/lib/inbox/shared"
+import type { Contact, Interaction } from "@/lib/types"
+
+const at = (s: number) => new Date(Date.UTC(2026, 11, 15, 12, 0, s)).toISOString()
+
+function msg(id: string, s: number, extra: Partial<Interaction> = {}): Interaction {
+  return {
+    id,
+    contact_id: "c1",
+    type: "whatsapp_message",
+    direction: "inbound",
+    body: `m-${id}`,
+    occurred_at: at(s),
+    ...extra,
+  } as Interaction
+}
+
+function conv(id: string, s: number, unread = 0): ConversationSummary {
+  return {
+    contact: { id, first_name: id } as Contact,
+    lastInteraction: msg(`last-${id}-${s}`, s, { contact_id: id }),
+    unreadCount: unread,
+  }
+}
+
+test("ArrivalLog: since() returns what came at or after the start, and forgets old ones", () => {
+  const log = new ArrivalLog()
+  log.note("a", 1_000)
+  log.note("b", 2_000)
+  assert.deepEqual(Array.from(log.since(1_500)), ["b"])
+  assert.deepEqual(Array.from(log.since(1_000)).sort(), ["a", "b"])
+  log.note("c", 200_000)
+  assert.deepEqual(Array.from(log.since(0)).sort(), ["c"], "two minutes later the others are gone")
+})
+
+test("mergeThread: a message realtime delivered during the read stays", () => {
+  const prev = [msg("1", 1), msg("2", 2), msg("3", 3)]
+  const rows = [msg("1", 1), msg("2", 2)] // read before 3 was saved
+  assert.deepEqual(
+    mergeThread(prev, rows, new Set(["3"])).map((m) => m.id),
+    ["1", "2", "3"]
+  )
+})
+
+test("mergeThread: one stamped earlier than the newest row still stays, in time order", () => {
+  // A customer's message whose provider timestamp is older than the bot
+  // reply already in the snapshot.
+  const prev = [msg("1", 1), msg("5", 5), msg("late", 3)]
+  const rows = [msg("1", 1), msg("5", 5)]
+  assert.deepEqual(
+    mergeThread(prev, rows, new Set(["late"])).map((m) => m.id),
+    ["1", "5", "late"]
+  )
+})
+
+test("mergeThread: what was not delivered during the read follows the snapshot", () => {
+  // "old" was on screen but is no longer in the read (moved, or out of the
+  // 200): the server's view wins for anything realtime did not just bring.
+  const prev = [msg("old", 0), msg("1", 1)]
+  const rows = [msg("1", 1), msg("2", 2)]
+  assert.deepEqual(mergeThread(prev, rows, new Set()).map((m) => m.id), ["1", "2"])
+  assert.deepEqual(
+    mergeThread(prev, rows, new Set(["1"])).map((m) => m.id),
+    ["1", "2"],
+    "a delivered row the read has is not doubled"
+  )
+})
+
+test("mergeThread: optimistic bubbles stay until a stored message matches them", () => {
+  const bubble = msg("temp-1", 10, { direction: "outbound", body: "hola" })
+  const stored = msg("s1", 11, { direction: "outbound", body: "hola" })
+  assert.deepEqual(
+    mergeThread([msg("1", 1), bubble], [msg("1", 1)], new Set()).map((m) => m.id),
+    ["1", "temp-1"]
+  )
+  assert.deepEqual(
+    mergeThread([msg("1", 1), bubble], [msg("1", 1), stored], new Set()).map((m) => m.id),
+    ["1", "s1"]
+  )
+  assert.deepEqual(
+    mergeThread([msg("1", 1), stored, bubble], [msg("1", 1)], new Set(["s1"])).map((m) => m.id),
+    ["1", "s1"],
+    "matched by a message realtime delivered"
+  )
+})
+
+test("mergeConversations: a conversation realtime moved during the read keeps its newer message", () => {
+  const prev = [conv("a", 50, 2), conv("b", 20)]
+  const fresh = [conv("b", 20), conv("a", 10, 1)] // read before a's new message
+  const merged = mergeConversations(prev, fresh, new Set(["a"]), null)
+  assert.deepEqual(merged.map((c) => c.contact.id), ["a", "b"], "moved back to the top")
+  assert.equal(merged[0].lastInteraction.occurred_at, at(50))
+  assert.equal(merged[0].unreadCount, 2)
+})
+
+test("mergeConversations: otherwise the server's view wins", () => {
+  // b's newer message on screen did not arrive during this read: the server
+  // knows better (read elsewhere, or merged away).
+  const prev = [conv("b", 50, 3), conv("a", 10)]
+  const fresh = [conv("a", 10), conv("b", 5, 0)]
+  const merged = mergeConversations(prev, fresh, new Set(), null)
+  assert.deepEqual(merged.map((c) => [c.contact.id, c.unreadCount]), [["a", 0], ["b", 0]])
+
+  // A contact merged away is gone even if realtime touched it.
+  const gone = mergeConversations([conv("x", 60), conv("a", 10)], [conv("a", 10)], new Set(["x"]), null)
+  assert.deepEqual(gone.map((c) => c.contact.id), ["a"])
+})
+
+test("mergeConversations: the conversation open on screen stays read", () => {
+  const merged = mergeConversations([conv("a", 50, 0)], [conv("a", 10, 4)], new Set(["a"]), "a")
+  assert.equal(merged[0].unreadCount, 0)
+  const plain = mergeConversations([], [conv("a", 10, 4), conv("b", 5, 1)], new Set(), "a")
+  assert.deepEqual(plain.map((c) => c.unreadCount), [0, 1])
+})
+
+test("mergeConversations: the server's order stands for everything else", () => {
+  const fresh = [conv("a", 30), conv("b", 30), conv("c", 10)]
+  assert.deepEqual(
+    mergeConversations([], fresh, new Set(), null).map((c) => c.contact.id),
+    ["a", "b", "c"]
+  )
+})

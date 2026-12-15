@@ -267,7 +267,7 @@ export default function InboxAlertsProvider({
     [toast]
   )
 
-  const status = useLiveTable({
+  const { status } = useLiveTable({
     channel: "crm-inbox-alerts",
     table: "crm_interactions",
     onInsert: handleInsert,

@@ -8,6 +8,7 @@ import { useLiveTable } from "@/lib/realtime/useLiveTable"
 import { useInboxAlerts } from "@/components/notifications/InboxAlerts"
 import { refreshConversations } from "@/app/actions/inbox"
 import { isUnread } from "@/lib/inbox/shared"
+import { ArrivalLog, mergeConversations } from "@/lib/inbox/live-merge"
 import ConversationList from "./ConversationList"
 import ConversationThread from "./ConversationThread"
 import type { ConversationSummary } from "@/lib/inbox/shared"
@@ -56,6 +57,12 @@ export default function InboxView({
   useEffect(() => {
     selectedRef.current = selectedContactId
   }, [selectedContactId])
+  const conversationsRef = useRef(conversations)
+  conversationsRef.current = conversations
+  // Conversations realtime moved, so a refresh read meanwhile keeps them.
+  const arrivalsRef = useRef(new ArrivalLog())
+  // The list channel's throttled resync (set once useLiveTable has run).
+  const requestResyncRef = useRef<() => void>(() => {})
 
   // -------------------------------------------------------------------------
   // Authoritative re-sync. Runs on every (re)connect, on tab focus, when the
@@ -65,15 +72,13 @@ export default function InboxView({
   const resync = useCallback(async () => {
     setSyncing(true)
     try {
+      const startedAt = Date.now()
       const fresh = await refreshConversations()
+      const arrived = arrivalsRef.current.since(startedAt)
       // Preserve the locally-cleared unread state of the conversation the user
       // is reading right now, so a poll can't make the badge reappear.
       const openId = selectedRef.current
-      setConversations(
-        fresh.map((c) =>
-          c.contact.id === openId ? { ...c, unreadCount: 0 } : c
-        )
-      )
+      setConversations((prev) => mergeConversations(prev, fresh, arrived, openId))
     } catch (e) {
       console.error("[Inbox] resync failed:", e)
     } finally {
@@ -92,51 +97,57 @@ export default function InboxView({
       // Only message-type interactions go in the inbox
       if (!MESSAGE_TYPES.includes(row.type)) return
 
+      if (!conversationsRef.current.some((c) => c.contact.id === row.contact_id)) {
+        // First message from a contact we don't have loaded yet: pull the
+        // authoritative list rather than assembling a half-row client-side.
+        // Through the channel's 5 s gap: a campaign sends one such row per
+        // customer, about one a second, and each refresh is a server action
+        // plus the inbox query.
+        requestResyncRef.current()
+        return
+      }
+
       const isOpenAndWatched =
         row.contact_id === selectedRef.current &&
         typeof document !== "undefined" &&
         document.visibilityState === "visible"
 
+      arrivalsRef.current.note(row.contact_id)
       setConversations((prev) => {
         const idx = prev.findIndex((c) => c.contact.id === row.contact_id)
+        if (idx < 0) return prev // gone in a refresh meanwhile
 
-        if (idx >= 0) {
-          // Existing conversation — bump it to the top + update last interaction
-          const updated = [...prev]
-          const existing = updated[idx]
-          const counts = isUnread(row, existing.contact.inbox_read_at)
-          updated.splice(idx, 1)
-          return [
-            {
-              ...existing,
-              lastInteraction: row as Interaction,
-              unreadCount: isOpenAndWatched
-                ? 0
-                : existing.unreadCount + (counts ? 1 : 0),
-            },
-            ...updated,
-          ]
-        }
-
-        // First message from a contact we don't have loaded yet: pull the
-        // authoritative list rather than assembling a half-row client-side.
-        void resync()
-        return prev
+        // Existing conversation — bump it to the top + update last interaction
+        const updated = [...prev]
+        const existing = updated[idx]
+        const counts = isUnread(row, existing.contact.inbox_read_at)
+        updated.splice(idx, 1)
+        return [
+          {
+            ...existing,
+            lastInteraction: row as Interaction,
+            unreadCount: isOpenAndWatched
+              ? 0
+              : existing.unreadCount + (counts ? 1 : 0),
+          },
+          ...updated,
+        ]
       })
 
       // The conversation is open on screen — treat it as seen immediately.
       if (isOpenAndWatched) markRead(row.contact_id)
     },
-    [markRead, resync]
+    [markRead]
   )
 
-  const status = useLiveTable({
+  const { status, requestResync } = useLiveTable({
     channel: "inbox-interactions",
     table: "crm_interactions",
     onInsert: handleInsert,
     onResync: resync,
     pollMs: 30_000,
   })
+  requestResyncRef.current = requestResync
 
   // Sync contact-level changes (ai_enabled auto-pause, assignment, avatar).
   useLiveTable({

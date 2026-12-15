@@ -20,6 +20,7 @@ import { Avatar, LoadingSpinner } from "@/components/ui"
 import { useToast } from "@/components/ui/Toast"
 import { createClient } from "@/lib/supabase/client"
 import { useLiveTable } from "@/lib/realtime/useLiveTable"
+import { ArrivalLog, mergeThread, sameMessage } from "@/lib/inbox/live-merge"
 import MessageComposer from "./MessageComposer"
 import MessageMedia from "./MessageMedia"
 import ContactTagsBar from "./ContactTagsBar"
@@ -123,6 +124,11 @@ export default function ConversationThread({
   const [assigning, setAssigning] = useState(false)
   const [assignOpen, setAssignOpen] = useState(false)
   const messagesEndRef = useRef<HTMLDivElement>(null)
+  // The contact on screen now, for a load that finishes after a switch.
+  const contactIdRef = useRef(contact.id)
+  contactIdRef.current = contact.id
+  // Messages realtime delivered, so a reload read meanwhile keeps them.
+  const arrivalsRef = useRef(new ArrivalLog())
 
   // Sync local state when the selected contact changes
   useEffect(() => {
@@ -201,6 +207,7 @@ export default function ConversationThread({
     async (opts?: { silent?: boolean }) => {
       const supabase = createClient()
       if (!opts?.silent) setLoading(true)
+      const startedAt = Date.now()
 
       const { data, error } = await supabase
         .from("crm_interactions")
@@ -224,6 +231,10 @@ export default function ConversationThread({
         .order("occurred_at", { ascending: false })
         .limit(200)
 
+      // Another conversation was opened while this one loaded: its thread
+      // is not ours to fill (this component stays mounted across contacts).
+      if (contactIdRef.current !== contact.id) return
+
       if (error) {
         console.error("Load messages error:", error)
         if (!opts?.silent) setMessages([])
@@ -234,23 +245,10 @@ export default function ConversationThread({
             (row: any) => ({ ...row, team_member: row.team_member ?? undefined })
           )
           .reverse() as Interaction[]
-        setMessages((prev) => {
-          // Keep optimistic bubbles that the server hasn't caught up with yet.
-          const pending = prev.filter(
-            (m) =>
-              m.id.startsWith("temp-") &&
-              !rows.some(
-                (r) =>
-                  r.direction === m.direction &&
-                  r.body === m.body &&
-                  Math.abs(
-                    new Date(r.occurred_at).getTime() -
-                      new Date(m.occurred_at).getTime()
-                  ) < 30000
-              )
-          )
-          return [...rows, ...pending]
-        })
+        // Keep what realtime delivered during the read, and the optimistic
+        // bubbles the server hasn't caught up with yet.
+        const arrived = arrivalsRef.current.since(startedAt)
+        setMessages((prev) => mergeThread(prev, rows, arrived))
       }
       setLoading(false)
     },
@@ -274,18 +272,10 @@ export default function ConversationThread({
         "note",
       ]
       if (!ALLOWED.includes(row.type)) return
+      arrivalsRef.current.note(row.id)
       setMessages((prev) => {
         const cleaned = prev.filter(
-          (m) =>
-            !(
-              m.id.startsWith("temp-") &&
-              m.direction === row.direction &&
-              m.body === row.body &&
-              Math.abs(
-                new Date(m.occurred_at).getTime() -
-                  new Date(row.occurred_at).getTime()
-              ) < 30000
-            )
+          (m) => !(m.id.startsWith("temp-") && sameMessage(m, row))
         )
         if (cleaned.some((m) => m.id === row.id)) return cleaned
         return [...cleaned, row]

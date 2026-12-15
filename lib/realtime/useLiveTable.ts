@@ -11,7 +11,7 @@
 // is tested; this hook binds it to React and the browser.
 // ---------------------------------------------------------------------------
 
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { createClient } from "@/lib/supabase/client"
 import {
   startLiveChannel,
@@ -58,6 +58,16 @@ const browserPage: LivePage = {
   },
 }
 
+export interface LiveTable {
+  status: LiveStatus
+  /**
+   * Asks for onResync through the same 5 s gap as reconnects, focus and the
+   * poll: for a handler that needs the server's view (a row it cannot place),
+   * so a burst of such rows does not become a burst of refetches.
+   */
+  requestResync: () => void
+}
+
 export function useLiveTable({
   channel,
   table,
@@ -67,7 +77,7 @@ export function useLiveTable({
   onResync,
   pollMs = 45_000,
   enabled = true,
-}: Options): LiveStatus {
+}: Options): LiveTable {
   const [status, setStatus] = useState<LiveStatus>("connecting")
 
   // Handlers live in a ref so the subscription is never torn down just
@@ -75,10 +85,15 @@ export function useLiveTable({
   const handlersRef = useRef({ onInsert, onUpdate, onResync })
   handlersRef.current = { onInsert, onUpdate, onResync }
 
+  // The running subscription's throttled resync, if there is one.
+  const resyncRef = useRef<(() => void) | null>(null)
+
   useEffect(() => {
     if (!enabled) return
-    return startLiveChannel({
-      client: createClient(),
+    const client = createClient()
+    const live = startLiveChannel({
+      client,
+      socket: client.realtime,
       page: browserPage,
       channel,
       table,
@@ -87,8 +102,18 @@ export function useLiveTable({
       setStatus,
       pollMs,
     })
+    resyncRef.current = live.requestResync
+    return () => {
+      resyncRef.current = null
+      live.stop()
+    }
     // Re-subscribe only when the identity of the subscription changes.
   }, [channel, table, filter, pollMs, enabled])
 
-  return status
+  const requestResync = useCallback(() => {
+    if (resyncRef.current) resyncRef.current()
+    else void handlersRef.current.onResync?.()
+  }, [])
+
+  return { status, requestResync }
 }
