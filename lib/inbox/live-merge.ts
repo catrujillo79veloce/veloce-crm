@@ -64,6 +64,24 @@ export function sameMessage(a: Comparable, b: Comparable): boolean {
 const isBubble = (m: Interaction) => m.id.startsWith("temp-")
 
 /**
+ * The rows among `rows` that stand for a bubble already on screen, one bubble
+ * each, oldest first: the stored rows of sends already answered. They must
+ * not hide the bubble of a later, equal message ("ok" twice).
+ */
+export function rowsForBubbles(onScreen: Interaction[], rows: Interaction[]): Set<string> {
+  const bubbles = onScreen.filter(isBubble)
+  const used = new Set<number>()
+  const taken = new Set<string>()
+  for (const row of rows) {
+    const i = bubbles.findIndex((b, j) => !used.has(j) && sameMessage(b, row))
+    if (i === -1) continue
+    used.add(i)
+    taken.add(row.id)
+  }
+  return taken
+}
+
+/**
  * The thread after realtime delivered a row. It takes the place of the oldest
  * bubble it stands for, and only that one: two equal messages sent in a row
  * ("ok" twice) each keep their bubble until their own row comes. A row a
@@ -82,8 +100,9 @@ export function addArrived(prev: Interaction[], row: Interaction): Interaction[]
  * internal note) replaces the copy realtime brought, which lacks the author's
  * name. A bubble is left out when its own row is already on screen: a row
  * that came on screen (by realtime or a reload) after the send started
- * (`arrivedSinceSend`). An equal message sent earlier does not count, or the
- * second "ok" would not show until its row came.
+ * (`arrivedSinceSend`, without the rows that stood for an earlier bubble).
+ * An equal message sent earlier does not count, or the second "ok" would not
+ * show until its row came.
  */
 export function addSent(
   prev: Interaction[],

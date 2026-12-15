@@ -405,12 +405,20 @@ export default function MessageComposer({
     if (!trimmed && (isNote || !attachment)) return
     if (sending) return
     setError("")
+    // What goes out is what the box holds now: nothing may change it on the
+    // way (the box and every button that writes in it are locked while
+    // sending), so the menus that could are closed.
+    setPickerOpen(false)
+    setProductPickerOpen(false)
+    setEmojiOpen(false)
+    setMentionOpen(false)
     const sentTo = contact.id
     const sentToName =
       [contact.first_name, contact.last_name].filter(Boolean).join(" ") || "el otro cliente"
     const sentAt = Date.now()
     const sentText = text
     const sentAttachment = attachment
+    const sentMentions = mentionedIds
     const stillOpen = () => mountedRef.current && contactIdRef.current === sentTo
     // The composer stays mounted when another chat opens, and its box with
     // it. What was written for this customer must not stay there, ready to
@@ -418,10 +426,12 @@ export default function MessageComposer({
     const clearSent = () => {
       setText((t) => (t === sentText ? "" : t))
       setAttachment((a) => (a === sentAttachment ? null : a))
+      setMentionedIds((m) => (m === sentMentions ? new Set() : m))
     }
     // Shown under the box when the chat is still open; when another one is,
     // a notice that names the customer, so it is not read as this chat's.
-    const failed = (message: string) => {
+    // `unknown`: the connection broke, so whether it went out is not known.
+    const failed = (message: string, unknown = false) => {
       if (stillOpen()) {
         setError(message)
         return
@@ -429,7 +439,13 @@ export default function MessageComposer({
       clearSent()
       toast(
         "error",
-        `${isNote ? "No se guardó la nota de" : "No le llegó el mensaje a"} ${sentToName}: ${message}. Ábrelo y vuelve a escribirlo.`
+        isNote
+          ? unknown
+            ? `Se cortó la conexión mientras se guardaba la nota de ${sentToName}: puede que no se haya guardado. Abre su chat y revisa antes de repetirla.`
+            : `No se guardó la nota de ${sentToName}: ${message}. Abre su chat y vuelve a escribirla.`
+          : unknown
+            ? `Se cortó la conexión mientras se enviaba el mensaje a ${sentToName}: puede que no le haya llegado. Abre su chat y revisa antes de repetirlo.`
+            : `No se envió el mensaje a ${sentToName}: ${message}. Abre su chat y vuelve a escribirlo.`
       )
     }
 
@@ -444,13 +460,12 @@ export default function MessageComposer({
         if (result?.success && result.interaction) {
           onMessageSent(result.interaction, sentAt)
           clearSent()
-          setMentionedIds(new Set())
           if (stillOpen()) textareaRef.current?.focus()
         } else {
           failed(result?.error || "No se pudo guardar la nota")
         }
       } catch {
-        failed("Error de conexión")
+        failed("Error de conexión", true)
       } finally {
         setSending(false)
       }
@@ -519,7 +534,8 @@ export default function MessageComposer({
         failed(result.error || "Error al enviar")
       }
     } catch {
-      failed("Error de conexion")
+      // A 504 page in HTML also lands here (response.json() throws).
+      failed("Error de conexion", true)
     } finally {
       setSending(false)
     }
@@ -751,8 +767,12 @@ export default function MessageComposer({
           <button
             type="button"
             onClick={openMentionMenuManually}
+            disabled={sending}
             title="Mencionar a alguien del equipo"
-            className="flex-shrink-0 w-9 h-9 rounded-lg flex items-center justify-center transition-colors border bg-white border-amber-200 text-amber-700 hover:bg-amber-100"
+            className={cn(
+              "flex-shrink-0 w-9 h-9 rounded-lg flex items-center justify-center transition-colors border bg-white border-amber-200 text-amber-700 hover:bg-amber-100",
+              sending && "opacity-50 cursor-not-allowed"
+            )}
           >
             <AtSign className="w-4 h-4" />
           </button>
@@ -814,12 +834,14 @@ export default function MessageComposer({
             <button
               type="button"
               onClick={() => setProductPickerOpen((v) => !v)}
+              disabled={sending}
               title="Enviar producto del catálogo"
               className={cn(
                 "flex-shrink-0 w-9 h-9 rounded-lg flex items-center justify-center transition-colors border",
                 productPickerOpen
                   ? "bg-veloce-50 border-veloce-300 text-veloce-700"
-                  : "bg-white border-gray-200 text-gray-500 hover:bg-gray-50 hover:text-veloce-600"
+                  : "bg-white border-gray-200 text-gray-500 hover:bg-gray-50 hover:text-veloce-600",
+                sending && "opacity-50 cursor-not-allowed"
               )}
             >
               <Package className="w-4 h-4" />
@@ -830,12 +852,14 @@ export default function MessageComposer({
         <button
           type="button"
           onClick={() => setEmojiOpen((v) => !v)}
+          disabled={sending}
           title="Emojis"
           className={cn(
             "flex-shrink-0 w-9 h-9 rounded-lg flex items-center justify-center transition-colors border",
             emojiOpen
               ? "bg-veloce-50 border-veloce-300 text-veloce-700"
-              : "bg-white border-gray-200 text-gray-500 hover:bg-gray-50 hover:text-veloce-600"
+              : "bg-white border-gray-200 text-gray-500 hover:bg-gray-50 hover:text-veloce-600",
+            sending && "opacity-50 cursor-not-allowed"
           )}
         >
           <Smile className="w-4 h-4" />
@@ -848,12 +872,14 @@ export default function MessageComposer({
               setPickerFilter("")
               setPickerOpen((v) => !v)
             }}
+            disabled={sending}
             title="Plantillas (o escribe / al inicio)"
             className={cn(
               "flex-shrink-0 w-9 h-9 rounded-lg flex items-center justify-center transition-colors border",
               pickerOpen
                 ? "bg-veloce-50 border-veloce-300 text-veloce-700"
-                : "bg-white border-gray-200 text-gray-500 hover:bg-gray-50 hover:text-veloce-600"
+                : "bg-white border-gray-200 text-gray-500 hover:bg-gray-50 hover:text-veloce-600",
+              sending && "opacity-50 cursor-not-allowed"
             )}
           >
             <Sparkles className="w-4 h-4" />

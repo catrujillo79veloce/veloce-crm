@@ -12,6 +12,7 @@ import {
   addSent,
   mergeConversations,
   mergeThread,
+  rowsForBubbles,
   sameMessage,
 } from "@/lib/inbox/live-merge"
 import type { ConversationSummary } from "@/lib/inbox/shared"
@@ -176,6 +177,33 @@ test("addArrived: a late event for a row a reload already showed leaves the othe
   // still waiting for its row when r1's realtime event finally comes.
   const thread = [sentText("r1", 10), sentText("temp-2", 12)]
   assert.deepEqual(addArrived(thread, sentText("r1", 10)).map((m) => m.id), ["r1", "temp-2"])
+})
+
+test("rowsForBubbles: a row stands for one bubble on screen, oldest first", () => {
+  const onScreen = [msg("1", 1), sentText("temp-1", 10), sentText("temp-2", 12)]
+  assert.deepEqual(Array.from(rowsForBubbles(onScreen, [sentText("r1", 10)])), ["r1"])
+  assert.deepEqual(
+    Array.from(rowsForBubbles(onScreen, [sentText("r1", 10), sentText("r2", 12), sentText("r3", 13)])).sort(),
+    ["r1", "r2"],
+    "two bubbles, two rows: the third row is not one of them"
+  )
+  assert.deepEqual(Array.from(rowsForBubbles([msg("1", 1), sentText("r0", 5)], [sentText("r1", 10)])), [], "a stored row is not a bubble")
+  assert.deepEqual(Array.from(rowsForBubbles(onScreen, [msg("c", 11, { body: "gracias" })])), [], "nothing equal")
+})
+
+test("the second 'ok': a reload that brings the first one's row mid-send does not hide it", () => {
+  // The first "ok" is still a bubble when the second send starts; a reload
+  // during that send brings r1 (the first one's row). r1 stood for the
+  // first bubble: it must not count as the second one's row.
+  const onScreen = [msg("1", 1), sentText("temp-1", 10)]
+  const answered = rowsForBubbles(onScreen, [sentText("r1", 10)])
+  const arrivedSinceSend = new Set(["r1"].filter((id) => !answered.has(id)))
+  const afterReload = mergeThread(onScreen, [msg("1", 1), sentText("r1", 10)], new Set())
+  assert.deepEqual(afterReload.map((m) => m.id), ["1", "r1"])
+  assert.deepEqual(
+    addSent(afterReload, sentText("temp-2", 15), arrivedSinceSend).map((m) => m.id),
+    ["1", "r1", "temp-2"]
+  )
 })
 
 test("ArrivalLog.noteAll: several keys at once, at the same time", () => {

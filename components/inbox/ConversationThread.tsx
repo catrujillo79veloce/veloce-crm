@@ -20,7 +20,13 @@ import { Avatar, LoadingSpinner } from "@/components/ui"
 import { useToast } from "@/components/ui/Toast"
 import { createClient } from "@/lib/supabase/client"
 import { useLiveTable } from "@/lib/realtime/useLiveTable"
-import { ArrivalLog, addArrived, addSent, mergeThread } from "@/lib/inbox/live-merge"
+import {
+  ArrivalLog,
+  addArrived,
+  addSent,
+  mergeThread,
+  rowsForBubbles,
+} from "@/lib/inbox/live-merge"
 import MessageComposer from "./MessageComposer"
 import MessageMedia from "./MessageMedia"
 import ContactTagsBar from "./ContactTagsBar"
@@ -131,9 +137,18 @@ export default function ConversationThread({
   // meanwhile keeps them; by realtime or a reload, so a send answered after
   // its stored row showed adds no second bubble.
   const arrivalsRef = useRef(new ArrivalLog())
+  // Of those, the rows that stood for a bubble already on screen: they belong
+  // to a send already answered, not to the one now on its way.
+  const answeredRef = useRef(new ArrivalLog())
   // What is on screen, read outside the state updaters.
   const messagesRef = useRef(messages)
   messagesRef.current = messages
+  // This chat's bubbles only: right after a switch the screen may still show
+  // the previous chat's.
+  const bubblesOnScreen = useCallback(
+    () => messagesRef.current.filter((m) => m.contact_id === contactIdRef.current),
+    []
+  )
 
   // Sync local state when the selected contact changes
   useEffect(() => {
@@ -258,12 +273,15 @@ export default function ConversationThread({
         // or the chat reopened mid-send). Not the ones already shown: an old
         // "ok" must not hide the bubble of a new one.
         const shown = new Set(messagesRef.current.map((m) => m.id))
-        arrivalsRef.current.noteAll(rows.filter((r) => !shown.has(r.id)).map((r) => r.id))
+        const fresh = rows.filter((r) => !shown.has(r.id))
+        const answered = rowsForBubbles(bubblesOnScreen(), fresh)
+        arrivalsRef.current.noteAll(fresh.filter((r) => !answered.has(r.id)).map((r) => r.id))
+        answeredRef.current.noteAll(answered)
         setMessages((prev) => mergeThread(prev, rows, arrived))
       }
       setLoading(false)
     },
-    [contact.id]
+    [contact.id, bubblesOnScreen]
   )
 
   useEffect(() => {
@@ -284,9 +302,10 @@ export default function ConversationThread({
       ]
       if (!ALLOWED.includes(row.type)) return
       arrivalsRef.current.note(row.id)
+      if (rowsForBubbles(bubblesOnScreen(), [row]).size > 0) answeredRef.current.note(row.id)
       setMessages((prev) => addArrived(prev, row))
     },
-    []
+    [bubblesOnScreen]
   )
 
   const resync = useCallback(() => loadMessages({ silent: true }), [loadMessages])
@@ -327,9 +346,13 @@ export default function ConversationThread({
     // A stored row (an internal note): a reload read before it was saved
     // must keep it.
     if (!newMessage.id.startsWith("temp-")) arrivalsRef.current.note(newMessage.id)
-    // Rows realtime delivered since the send started: one of them may be
-    // this message's own row, which makes its bubble unnecessary.
-    const arrivedSinceSend = arrivalsRef.current.since(sentAt)
+    // Rows that came on screen since the send started: one of them may be
+    // this message's own row, which makes its bubble unnecessary. Not the
+    // ones that stood for an earlier bubble.
+    const answered = answeredRef.current.since(0)
+    const arrivedSinceSend = new Set(
+      Array.from(arrivalsRef.current.since(sentAt)).filter((id) => !answered.has(id))
+    )
     setMessages((prev) => addSent(prev, newMessage, arrivedSinceSend))
   }
 
