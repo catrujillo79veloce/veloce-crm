@@ -126,6 +126,23 @@ export default function MessageComposer({
     }
   }, [])
   const { toast } = useToast()
+  // After a send, the cursor goes back to the box once it is unlocked
+  // (focus on a disabled box does nothing).
+  const refocusRef = useRef(false)
+  useEffect(() => {
+    if (sending || !refocusRef.current) return
+    refocusRef.current = false
+    textareaRef.current?.focus()
+  }, [sending])
+  // An upload belongs to the chat it started in: when it ends with another
+  // chat open (or, on a phone, none), its file must not land in that box.
+  const uploadTarget = useCallback(() => {
+    const forContact = contact.id
+    return {
+      stillHere: () => mountedRef.current && contactIdRef.current === forContact,
+      name: [contact.first_name, contact.last_name].filter(Boolean).join(" ") || "el otro cliente",
+    }
+  }, [contact.id, contact.first_name, contact.last_name])
   const [recording, setRecording] = useState(false)
   const [recordSeconds, setRecordSeconds] = useState(0)
   const recorderRef = useRef<MediaRecorder | null>(null)
@@ -205,6 +222,11 @@ export default function MessageComposer({
     async (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0]
       if (file) {
+        const target = uploadTarget()
+        const failedUpload = (message: string) => {
+          if (target.stillHere()) setError(message)
+          else toast("error", `No se pudo subir el archivo para ${target.name}: ${message}.`)
+        }
         setError("")
         setUploading(true)
         try {
@@ -214,7 +236,12 @@ export default function MessageComposer({
           const resp = await fetch("/api/media/upload", { method: "POST", body: fd })
           const data = await resp.json()
           if (!resp.ok) {
-            setError(data.error || "Error subiendo el archivo")
+            failedUpload(data.error || "Error subiendo el archivo")
+          } else if (!target.stillHere()) {
+            toast(
+              "warning",
+              `El archivo para ${target.name} no quedó adjunto porque cambiaste de chat. Abre su chat y adjúntalo de nuevo.`
+            )
           } else {
             setAttachment({
               url: data.url,
@@ -224,14 +251,14 @@ export default function MessageComposer({
             })
           }
         } catch {
-          setError("Error subiendo el archivo")
+          failedUpload("Error subiendo el archivo")
         } finally {
           setUploading(false)
         }
       }
       if (fileInputRef.current) fileInputRef.current.value = ""
     },
-    [contact.id]
+    [contact.id, uploadTarget, toast]
   )
 
   // -------------------------------------------------------------------------
@@ -240,6 +267,11 @@ export default function MessageComposer({
 
   const uploadVoiceNote = useCallback(
     async (blob: Blob, mime: string) => {
+      const target = uploadTarget()
+      const failedUpload = (message: string) => {
+        if (target.stillHere()) setError(message)
+        else toast("error", `No se pudo subir la nota de voz para ${target.name}: ${message}.`)
+      }
       setUploading(true)
       try {
         const type = baseMime(mime)
@@ -250,7 +282,12 @@ export default function MessageComposer({
         const resp = await fetch("/api/media/upload", { method: "POST", body: fd })
         const data = await resp.json()
         if (!resp.ok) {
-          setError(data.error || "Error subiendo la nota de voz")
+          failedUpload(data.error || "Error subiendo la nota de voz")
+        } else if (!target.stillHere()) {
+          toast(
+            "warning",
+            `La nota de voz para ${target.name} no quedó adjunta porque cambiaste de chat. Abre su chat y grábala de nuevo.`
+          )
         } else {
           setAttachment({
             url: data.url,
@@ -260,12 +297,12 @@ export default function MessageComposer({
           })
         }
       } catch {
-        setError("Error subiendo la nota de voz")
+        failedUpload("Error subiendo la nota de voz")
       } finally {
         setUploading(false)
       }
     },
-    [contact.id]
+    [contact.id, uploadTarget, toast]
   )
 
   const stopRecordTimer = useCallback(() => {
@@ -403,7 +440,9 @@ export default function MessageComposer({
   const handleSend = useCallback(async () => {
     const trimmed = text.trim()
     if (!trimmed && (isNote || !attachment)) return
-    if (sending) return
+    // Like the Send button: not while a file is still uploading (Enter would
+    // send the text without it).
+    if (sending || uploading) return
     setError("")
     // What goes out is what the box holds now: nothing may change it on the
     // way (the box and every button that writes in it are locked while
@@ -433,7 +472,13 @@ export default function MessageComposer({
     // `unknown`: the connection broke, so whether it went out is not known.
     const failed = (message: string, unknown = false) => {
       if (stillOpen()) {
-        setError(message)
+        setError(
+          !unknown
+            ? message
+            : isNote
+              ? "Se cortó la conexión: puede que la nota sí se haya guardado. Revisa la conversación antes de repetirla."
+              : "Se cortó la conexión: puede que el mensaje sí haya salido. Revisa la conversación antes de reenviarlo."
+        )
         return
       }
       clearSent()
@@ -460,13 +505,13 @@ export default function MessageComposer({
         if (result?.success && result.interaction) {
           onMessageSent(result.interaction, sentAt)
           clearSent()
-          if (stillOpen()) textareaRef.current?.focus()
         } else {
           failed(result?.error || "No se pudo guardar la nota")
         }
       } catch {
         failed("Error de conexión", true)
       } finally {
+        if (stillOpen()) refocusRef.current = true
         setSending(false)
       }
       return
@@ -529,7 +574,6 @@ export default function MessageComposer({
         }
         onMessageSent(newInteraction, sentAt)
         clearSent()
-        if (stillOpen()) textareaRef.current?.focus()
       } else {
         failed(result.error || "Error al enviar")
       }
@@ -537,6 +581,7 @@ export default function MessageComposer({
       // A 504 page in HTML also lands here (response.json() throws).
       failed("Error de conexion", true)
     } finally {
+      if (stillOpen()) refocusRef.current = true
       setSending(false)
     }
   }, [
@@ -544,6 +589,7 @@ export default function MessageComposer({
     text,
     attachment,
     sending,
+    uploading,
     channelType,
     contact.id,
     contact.first_name,

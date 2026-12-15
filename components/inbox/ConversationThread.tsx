@@ -140,9 +140,20 @@ export default function ConversationThread({
   // Of those, the rows that stood for a bubble already on screen: they belong
   // to a send already answered, not to the one now on its way.
   const answeredRef = useRef(new ArrivalLog())
-  // What is on screen, read outside the state updaters.
+  // What the screen shows once React draws the changes already made, read
+  // outside the state updaters. Every change goes through updateMessages,
+  // which applies it here at once: two realtime events in a row see each
+  // other before React draws (the second "ok" must not take the first one's
+  // bubble).
   const messagesRef = useRef(messages)
-  messagesRef.current = messages
+  const updateMessages = useCallback(
+    (change: Interaction[] | ((prev: Interaction[]) => Interaction[])) => {
+      const apply = typeof change === "function" ? change : () => change
+      messagesRef.current = apply(messagesRef.current)
+      setMessages(apply)
+    },
+    []
+  )
   // This chat's bubbles only: right after a switch the screen may still show
   // the previous chat's.
   const bubblesOnScreen = useCallback(
@@ -257,7 +268,7 @@ export default function ConversationThread({
 
       if (error) {
         console.error("Load messages error:", error)
-        if (!opts?.silent) setMessages([])
+        if (!opts?.silent) updateMessages([])
       } else {
         const rows = (data ?? [])
           .map(
@@ -270,24 +281,24 @@ export default function ConversationThread({
         const arrived = arrivalsRef.current.since(startedAt)
         // Rows this read puts on screen for the first time: one may be the
         // stored row of a send still waiting for its answer (realtime down,
-        // or the chat reopened mid-send). Not the ones already shown: an old
-        // "ok" must not hide the bubble of a new one.
+        // or the chat reopened mid-send), and an older read that ends later
+        // must keep them all. Not the ones already shown: an old "ok" must
+        // not hide the bubble of a new one.
         const shown = new Set(messagesRef.current.map((m) => m.id))
         const fresh = rows.filter((r) => !shown.has(r.id))
-        const answered = rowsForBubbles(bubblesOnScreen(), fresh)
-        arrivalsRef.current.noteAll(fresh.filter((r) => !answered.has(r.id)).map((r) => r.id))
-        answeredRef.current.noteAll(answered)
-        setMessages((prev) => mergeThread(prev, rows, arrived))
+        arrivalsRef.current.noteAll(fresh.map((r) => r.id))
+        answeredRef.current.noteAll(rowsForBubbles(bubblesOnScreen(), fresh))
+        updateMessages((prev) => mergeThread(prev, rows, arrived))
       }
       setLoading(false)
     },
-    [contact.id, bubblesOnScreen]
+    [contact.id, bubblesOnScreen, updateMessages]
   )
 
   useEffect(() => {
-    setMessages([])
+    updateMessages([])
     void loadMessages()
-  }, [loadMessages])
+  }, [loadMessages, updateMessages])
 
   // Realtime: append new messages and internal notes
   const handleInsert = useCallback(
@@ -303,9 +314,9 @@ export default function ConversationThread({
       if (!ALLOWED.includes(row.type)) return
       arrivalsRef.current.note(row.id)
       if (rowsForBubbles(bubblesOnScreen(), [row]).size > 0) answeredRef.current.note(row.id)
-      setMessages((prev) => addArrived(prev, row))
+      updateMessages((prev) => addArrived(prev, row))
     },
-    [bubblesOnScreen]
+    [bubblesOnScreen, updateMessages]
   )
 
   const resync = useCallback(() => loadMessages({ silent: true }), [loadMessages])
@@ -353,7 +364,7 @@ export default function ConversationThread({
     const arrivedSinceSend = new Set(
       Array.from(arrivalsRef.current.since(sentAt)).filter((id) => !answered.has(id))
     )
-    setMessages((prev) => addSent(prev, newMessage, arrivedSinceSend))
+    updateMessages((prev) => addSent(prev, newMessage, arrivedSinceSend))
   }
 
   return (
