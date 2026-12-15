@@ -11,10 +11,11 @@
 //       completed reservation / closed-won deal → won
 //
 // Runs per-contact on key events (e.g. reservation created) and as a daily
-// batch sweep over hot contacts.
+// batch sweep over hot contacts (newest first, time-boxed: see hot-contacts.ts).
 // ---------------------------------------------------------------------------
 
 import type { createAdminClient } from "@/lib/supabase/admin"
+import { HOT_TAGS, hotContactIds, sweepUntil, type SweepOptions } from "@/lib/ai/hot-contacts"
 
 type AdminClient = ReturnType<typeof createAdminClient>
 
@@ -37,8 +38,6 @@ const STATUS_ORDER: Record<LeadStatus, number> = {
   lost: 5,
 }
 
-const HOT_TAGS = ["interes_compra", "separar_bici", "agendar_visita"]
-
 interface SyncResult {
   action: "none" | "created" | "advanced"
   status?: LeadStatus
@@ -46,10 +45,13 @@ interface SyncResult {
 
 /**
  * Evaluate a single contact and create/advance their lead accordingly.
+ * `opts.hot`: whether the contact carries a hot tag, when the caller already
+ * knows (the daily sweep only visits hot contacts); saves two queries.
  */
 export async function syncContactPipeline(
   supabase: AdminClient,
-  contactId: string
+  contactId: string,
+  opts: { hot?: boolean } = {}
 ): Promise<SyncResult> {
   // --- Gather signals ---
   const [reservations, lastOutbound, hotTagged, openLead, contact] =
@@ -64,7 +66,7 @@ export async function syncContactPipeline(
         .eq("contact_id", contactId)
         .eq("direction", "outbound")
         .limit(1),
-      isContactHot(supabase, contactId),
+      opts.hot ?? isContactHot(supabase, contactId),
       supabase
         .from("crm_leads")
         .select("id, status, estimated_value")
@@ -172,34 +174,40 @@ async function isContactHot(
   return (data?.length ?? 0) > 0
 }
 
+export interface PipelineSweepResult {
+  created: number
+  advanced: number
+  /** Contacts synced this run, out of `total` hot contacts. */
+  processed: number
+  total: number
+  /** True if the deadline came before every hot contact was synced. */
+  cut: boolean
+}
+
 /**
- * Daily batch: sweep all hot-tagged contacts and sync their pipeline.
+ * Daily batch: sync every hot-tagged contact's lead, most recently tagged
+ * first, a few at a time, starting no contact after `opts.deadline`.
  */
 export async function runPipelineAutomation(
-  supabase: AdminClient
-): Promise<{ created: number; advanced: number }> {
-  const { data: tags } = await supabase
-    .from("crm_tags")
-    .select("id")
-    .in("name", HOT_TAGS)
-  const tagIds = (tags ?? []).map((t) => t.id)
-  if (tagIds.length === 0) return { created: 0, advanced: 0 }
-
-  const { data: tagged } = await supabase
-    .from("crm_contact_tags")
-    .select("contact_id")
-    .in("tag_id", tagIds)
-
-  const contactIds = Array.from(
-    new Set((tagged ?? []).map((r) => r.contact_id as string))
-  )
-
+  supabase: AdminClient,
+  opts: SweepOptions
+): Promise<PipelineSweepResult> {
+  const ids = await hotContactIds(supabase)
   let created = 0
   let advanced = 0
-  for (const id of contactIds) {
-    const res = await syncContactPipeline(supabase, id)
-    if (res.action === "created") created++
-    else if (res.action === "advanced") advanced++
+  const sweep = await sweepUntil(
+    ids,
+    async (id) => {
+      const res = await syncContactPipeline(supabase, id, { hot: true })
+      if (res.action === "created") created++
+      else if (res.action === "advanced") advanced++
+    },
+    opts
+  )
+  if (sweep.cut) {
+    console.warn(
+      `[Pipeline] Daily sweep cut by its deadline: ${sweep.processed} of ${sweep.total} hot contacts synced`
+    )
   }
-  return { created, advanced }
+  return { created, advanced, ...sweep }
 }

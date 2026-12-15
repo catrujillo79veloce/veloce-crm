@@ -53,7 +53,7 @@ const FOLLOWUP_COOLDOWN_DAYS = 7
 /** Upper bound per run, so one run can never blast a backlog. */
 const MAX_PER_RUN = 20
 const CONCURRENCY = 4
-/** Stop starting new work after this long (the route has 60 s). */
+/** Stop starting new work after this long (the routes allow 300 s: headroom). */
 const TIME_BUDGET_MS = 40_000
 
 const CHANNELS = {
