@@ -51,9 +51,10 @@ test("mergeThread: a message realtime delivered during the read stays", () => {
   )
 })
 
-test("mergeThread: one stamped earlier than the newest row still stays, in time order", () => {
+test("mergeThread: one stamped earlier than the newest row still stays, after the snapshot", () => {
   // A customer's message whose provider timestamp is older than the bot
-  // reply already in the snapshot.
+  // reply already in the snapshot. It stays where the live insert put it, at
+  // the end; the next reload puts it in its place.
   const prev = [msg("1", 1), msg("5", 5), msg("late", 3)]
   const rows = [msg("1", 1), msg("5", 5)]
   assert.deepEqual(
@@ -100,6 +101,18 @@ test("mergeConversations: a conversation realtime moved during the read keeps it
   assert.deepEqual(merged.map((c) => c.contact.id), ["a", "b"], "moved back to the top")
   assert.equal(merged[0].lastInteraction.occurred_at, at(50))
   assert.equal(merged[0].unreadCount, 2)
+})
+
+test("mergeConversations: two messages of the same second: the one realtime brought last stays", () => {
+  // WhatsApp stamps whole seconds. The read saw the first of two photos.
+  const first = { ...conv("a", 40, 1), lastInteraction: msg("p1", 40, { contact_id: "a" }) }
+  const second = { ...conv("a", 40, 2), lastInteraction: msg("p2", 40, { contact_id: "a" }) }
+  const merged = mergeConversations([second], [first], new Set(["a"]), null)
+  assert.equal(merged[0].lastInteraction.id, "p2")
+  assert.equal(merged[0].unreadCount, 2)
+  // The same message on both sides: the server's row.
+  const same = mergeConversations([second], [{ ...second, unreadCount: 0 }], new Set(["a"]), null)
+  assert.equal(same[0].unreadCount, 0)
 })
 
 test("mergeConversations: otherwise the server's view wins", () => {

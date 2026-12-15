@@ -281,7 +281,7 @@ class FakeRealtime {
 
 function start(
   t: TestContext,
-  opts: { resync?: () => Promise<void>; pollMs?: number; mode?: Mode } = {}
+  opts: { resync?: () => Promise<void>; pollMs?: number; mode?: Mode; random?: () => number } = {}
 ) {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 0 })
   t.mock.method(console, "warn", () => {})
@@ -313,6 +313,8 @@ function start(
     }),
     setStatus: (s) => statuses.push(s),
     pollMs: opts.pollMs ?? 0,
+    // No jitter unless a test asks for it: the waits below are exact.
+    random: opts.random ?? (() => 0.5),
   })
   t.after(live.stop)
   return {
@@ -402,6 +404,20 @@ test("a real drop of the current channel reconnects, waiting longer each time", 
   assert.equal(live.statuses.includes("offline"), true)
   assert.equal(live.server.socketConnects, 1, "letting the channel go kept the socket open")
 })
+
+for (const [random, wait] of [
+  [0, 800],
+  [1, 1_200],
+] as const) {
+  test(`the backoff has ±20 % jitter: ${wait} ms instead of 1 s`, async (t) => {
+    // So channels (and phones) that failed together do not come back together.
+    const live = start(t, { random: () => random, mode: "refuse" })
+    await live.advance(5_000)
+    const [first, second] = live.server.joins
+    // The first join is refused JOIN_MS after it reached the server.
+    assert.equal(second - (first + JOIN_MS), wait)
+  })
+}
 
 test("joined but dropped again soon: the wait keeps growing; joined STABLE_MS: it starts over", async (t) => {
   const live = start(t)

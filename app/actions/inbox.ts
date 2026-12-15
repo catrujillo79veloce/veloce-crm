@@ -9,12 +9,13 @@
 
 import { createServerSupabaseClient } from "@/lib/supabase/server"
 import {
-  getConversations,
+  readConversations,
   type ConversationSummary,
 } from "@/lib/inbox/conversations"
 
+/** Throws if the read fails, so the client keeps the list it has. */
 export async function refreshConversations(): Promise<ConversationSummary[]> {
-  return getConversations()
+  return readConversations()
 }
 
 /**

@@ -25,10 +25,32 @@ export { INBOX_MESSAGE_TYPES, isUnread }
  * Most recent messaging interaction per contact, newest conversation first,
  * with its unread count — computed in SQL (crm_inbox_conversations) so the
  * browser receives one row per conversation instead of thousands of messages.
+ * An empty list if the query fails (the page still renders).
  */
 export async function getConversations(
   limit = 500
 ): Promise<ConversationSummary[]> {
+  return (await queryConversations(limit)) ?? []
+}
+
+/**
+ * The same read, but a failed query throws. A resync uses this one: an empty
+ * list would replace the whole inbox on screen with "no conversations" (and
+ * close the open chat, losing what was being typed) every time the database
+ * had a bad moment.
+ */
+export async function readConversations(
+  limit = 500
+): Promise<ConversationSummary[]> {
+  const rows = await queryConversations(limit)
+  if (!rows) throw new Error("crm_inbox_conversations failed")
+  return rows
+}
+
+/** null if the query failed. */
+async function queryConversations(
+  limit: number
+): Promise<ConversationSummary[] | null> {
   const supabase = createServerSupabaseClient()
 
   const { data, error } = await supabase.rpc("crm_inbox_conversations", {
@@ -37,7 +59,7 @@ export async function getConversations(
 
   if (error) {
     console.error("[Inbox] getConversations error:", error)
-    return []
+    return null
   }
 
   return ((data ?? []) as {

@@ -88,9 +88,13 @@ export function mergeConversations(
   const shown = new Map(prev.map((c) => [c.contact.id, c]))
   const merged = fresh.map((c) => {
     const old = arrivedDuringRead.has(c.contact.id) ? shown.get(c.contact.id) : undefined
+    // WhatsApp stamps whole seconds: two messages of the same second tie, and
+    // the one on screen is the one realtime brought last.
     const keepOld =
       old !== undefined &&
-      time(old.lastInteraction.occurred_at) > time(c.lastInteraction.occurred_at)
+      (time(old.lastInteraction.occurred_at) > time(c.lastInteraction.occurred_at) ||
+        (time(old.lastInteraction.occurred_at) === time(c.lastInteraction.occurred_at) &&
+          old.lastInteraction.id !== c.lastInteraction.id))
     const next = keepOld
       ? {
           ...c,

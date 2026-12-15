@@ -77,6 +77,8 @@ export interface LiveChannelOptions {
   setStatus: (status: LiveStatus) => void
   /** Safety poll interval while visible. 0 disables it. */
   pollMs: number
+  /** For the backoff's jitter; tests pass a fixed one. */
+  random?: () => number
 }
 
 export interface LiveChannel {
@@ -175,7 +177,10 @@ export function startLiveChannel(o: LiveChannelOptions): LiveChannel {
 
   function scheduleReconnect() {
     if (disposed || reconnectTimer) return
-    const delay = Math.min(1000 * 2 ** retries, MAX_BACKOFF_MS)
+    // ±20 %: channels (and phones) that failed together do not all come back
+    // in the same millisecond.
+    const jitter = 0.8 + 0.4 * (o.random ?? Math.random)()
+    const delay = Math.round(Math.min(1000 * 2 ** retries, MAX_BACKOFF_MS) * jitter)
     retries++
     o.setStatus(retries > 2 ? "offline" : "reconnecting")
     reconnectTimer = setTimeout(() => {

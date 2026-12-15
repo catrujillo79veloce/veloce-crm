@@ -316,7 +316,12 @@ export default function ConversationThread({
   }, [assignOpen])
 
   const handleMessageSent = (newMessage: Interaction) => {
-    setMessages((prev) => [...prev, newMessage])
+    // A stored row (an internal note) may already have come over realtime,
+    // and a reload read before it was saved must keep it.
+    if (!newMessage.id.startsWith("temp-")) arrivalsRef.current.note(newMessage.id)
+    setMessages((prev) =>
+      prev.some((m) => m.id === newMessage.id) ? prev : [...prev, newMessage]
+    )
   }
 
   return (

@@ -201,7 +201,7 @@ export default function InboxView({
           </h1>
           <div className="flex items-center gap-2 text-sm text-gray-500">
             <span>{conversations.length} conversaciones</span>
-            <ConnectionPill status={status} syncing={syncing} onRetry={resync} />
+            <ConnectionPill status={status} syncing={syncing} onRetry={requestResync} />
           </div>
         </div>
 
