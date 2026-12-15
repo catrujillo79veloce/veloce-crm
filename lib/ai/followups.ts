@@ -96,11 +96,13 @@ type InsertError = { code?: string; message?: string; details?: string }
  * Whether a failed task insert would fail the same way for every contact
  * (constraint, bad value, unknown column, PostgREST refusal), so the sweep
  * should stop instead of logging it ~120 times. Network errors and timeouts
- * are not: the next contact may go through. Callers handle a contact that is
- * gone before asking.
+ * are not: the next contact may go through. Nor are PGRST000–003, PostgREST
+ * failing to reach the database or waiting for a free connection. Callers
+ * handle a contact that is gone before asking.
  */
 function failsForEveryContact(error: InsertError): boolean {
   const code = error.code ?? ""
+  if (/^PGRST00[0-3]$/.test(code)) return false
   return /^(22|23|42)/.test(code) || code.startsWith("PGRST")
 }
 
@@ -181,10 +183,12 @@ export async function generateFollowups(
           .in("status", ["pending_payment", "reserved"])
           .limit(1),
         // Last message either way: someone wrote recently, still talking.
+        // Internal notes are not messages to the customer.
         supabase
           .from("crm_interactions")
           .select("occurred_at")
           .eq("contact_id", contactId)
+          .in("direction", ["inbound", "outbound"])
           .order("occurred_at", { ascending: false })
           .limit(1),
         // The customer's last message: the quiet spell is counted from it,

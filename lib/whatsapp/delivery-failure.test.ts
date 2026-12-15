@@ -133,6 +133,7 @@ function harness(opts: { withReply?: boolean; replyMeta?: Row; withRpc?: boolean
   })
   const sends: { kind: string; to: string; content: string; provider?: string }[] = []
   const alerts: { kind: string; detail: string; subject?: string }[] = []
+  let alertGate: (kind: string, subject?: string) => boolean = () => true
   const sleeps: number[] = []
   let onSleep: (n: number, wakeAt: number) => void = () => {}
   const deps: DeliveryDeps = {
@@ -152,7 +153,10 @@ function harness(opts: { withReply?: boolean; replyMeta?: Row; withRpc?: boolean
       return { ok: true, messageId: `tx-resend-${sends.length}` }
     },
     alert: async (kind, detail, o) => {
+      // notify-admin's own debounce and cap: a held alert is not sent.
+      if (!alertGate(kind, o?.subject)) return false
       alerts.push({ kind, detail, subject: o?.subject })
+      return true
     },
     now: () => new Date(clock),
     ceiling: new AlertCeiling(),
@@ -179,6 +183,27 @@ function harness(opts: { withReply?: boolean; replyMeta?: Row; withRpc?: boolean
     record,
     advance,
     time: () => clock,
+    /** Stand in for notify-admin's debounce and cap (default: every alert sent). */
+    gateAlerts: (gate: (kind: string, subject?: string) => boolean) => {
+      alertGate = gate
+    },
+  }
+}
+
+/** notify-admin's rules in small: one alert per key, `cap` per-customer alerts per kind. */
+function notifyAdminGate(cap: number) {
+  const perKind = new Map<string, number>()
+  const sent = new Set<string>()
+  return (kind: string, subject?: string) => {
+    const key = subject ? `${kind}|${subject}` : kind
+    if (sent.has(key)) return false
+    if (subject) {
+      const n = perKind.get(kind) ?? 0
+      if (n >= cap) return false
+      perKind.set(kind, n + 1)
+    }
+    sent.add(key)
+    return true
   }
 }
 
@@ -353,6 +378,37 @@ test("after the summary, a failure the inbox does not show in red is still told"
   addCustomer(h, 50)
   assert.equal(await h.record(failure("40015", "tx-50")), "summarized")
   assert.equal(h.alerts.length, told + 1)
+})
+
+test("an alert notify-admin holds back becomes the summary, never silence", async () => {
+  // Not marked (the mark could not be written): no ceiling, but notify-admin's
+  // cap still stops one-by-one alerts. Past it, the summary goes out, once.
+  const u = harness({ withRpc: false })
+  u.gateAlerts(notifyAdminGate(2))
+  for (let n = 1; n <= 4; n++) addCustomer(u, n)
+  const unmarked: string[] = []
+  for (let n = 1; n <= 4; n++) unmarked.push(await u.record(failure("40015", `tx-${n}`)))
+  assert.deepEqual(unmarked, ["alerted", "alerted", "summarized", "summarized"])
+  assert.deepEqual(
+    u.alerts.map((a) => a.kind),
+    [UNDELIVERED_ALERT, UNDELIVERED_ALERT, manyCustomersKind(UNDELIVERED_ALERT)]
+  )
+  assert.match(u.alerts[2].detail, /Cliente 3/)
+  assert.match(u.alerts[2].detail, /revisa los chats de WhatsApp en el celular/)
+
+  // Marked: a customer the ceiling would count as told but notify-admin held
+  // back is not left out; the summary goes out and one by one stops.
+  const h = harness()
+  h.gateAlerts(notifyAdminGate(1))
+  for (let n = 1; n <= 3; n++) addCustomer(h, n)
+  const marked: string[] = []
+  for (let n = 1; n <= 3; n++) marked.push(await h.record(failure("40015", `tx-${n}`)))
+  assert.deepEqual(marked, ["alerted", "summarized", "summarized"])
+  assert.deepEqual(
+    h.alerts.map((a) => a.subject ?? a.kind),
+    ["contact-1", manyCustomersKind(UNDELIVERED_ALERT)]
+  )
+  assert.match(h.alerts[1].detail, /Cliente 2/)
 })
 
 test("WhatsApp's 40008: resent once after a pause, and never a third time", async () => {

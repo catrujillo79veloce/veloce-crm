@@ -119,6 +119,7 @@ async function report(db: FakeSupabase, code: string, telnyxId: string) {
     },
     alert: async (_kind, detail) => {
       alerts.push(detail)
+      return true
     },
     ceiling: new AlertCeiling(),
   }

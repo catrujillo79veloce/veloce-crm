@@ -123,10 +123,17 @@ export const ALERT_WINDOW_MS = 10 * 60 * 1000
  * reports landing on different instances each have their own ceiling.
  * Failures that are not marked in the inbox (no row found, mark not
  * written) skip it, since the summary's "see the inbox" would not find them.
+ * Whenever notify-admin holds an alert back (its own cap or debounce), the
+ * summary goes out instead (tellPerson), so no failure is dropped silently.
  */
 export class AlertCeiling {
   private told = new Map<string, Map<string, number>>()
   private summaryAt = new Map<string, number>()
+
+  /** A summary of `kind` went out at `now`: one by one is over for the window. */
+  noteSummary(kind: string, now: number): void {
+    this.summaryAt.set(kind, now)
+  }
 
   claim(kind: string, customer: string, now: number): "alert" | "summary" | "quiet" {
     const told = this.told.get(kind) ?? new Map<string, number>()
@@ -395,7 +402,10 @@ export async function recordDeliveryFailure(
 /**
  * Tell a person about one customer, under the ceiling (AlertCeiling): past
  * it, one summary sends the operator to the inbox instead. A failure the
- * inbox does not show in red (`marked` false) is always told on its own.
+ * inbox does not show in red (`marked` false) skips the ceiling. If
+ * notify-admin holds the alert back (its cap of 5 per kind, or this subject
+ * told minutes ago), the summary goes out instead (notify-admin sends it at
+ * most once per 10 minutes).
  */
 async function tellPerson(
   d: DeliveryDeps,
@@ -413,23 +423,26 @@ async function tellPerson(
     marked: boolean
   }
 ): Promise<"alerted" | "summarized"> {
-  const turn = alert.marked
-    ? d.ceiling.claim(alert.kind, alert.customer, d.now().getTime())
-    : "alert"
-  if (turn === "alert") {
-    await d.alert(alert.kind, `${alert.text} ${alert.hint ?? "Escríbele desde el celular."}`, {
-      subject: alert.subject,
-    })
-    return "alerted"
-  }
-  if (turn === "summary") {
-    await d.alert(
-      manyCustomersKind(alert.kind),
-      `Hay mensajes del CRM que no les están llegando a varios clientes (más de ${ALERT_CEILING} en 10 minutos). El último: ${alert.text} Para no llenarte de avisos, por 10 minutos no se avisa uno por uno: en la bandeja los que no llegaron salen en rojo, "No entregado". ${alert.hint ?? "Escríbeles desde el celular."}`
-    )
-  } else {
+  const now = d.now().getTime()
+  const turn = alert.marked ? d.ceiling.claim(alert.kind, alert.customer, now) : "alert"
+  if (turn === "quiet") {
     console.log("[Delivery] Not alerted one by one (many customers at once):", alert.customer)
+    return "summarized"
   }
+  if (turn === "alert") {
+    const sent = await d.alert(
+      alert.kind,
+      `${alert.text} ${alert.hint ?? "Escríbele desde el celular."}`,
+      { subject: alert.subject }
+    )
+    if (sent) return "alerted"
+    console.log("[Delivery] Alert held back by notify-admin, summary instead:", alert.customer)
+    d.ceiling.noteSummary(alert.kind, now)
+  }
+  await d.alert(
+    manyCustomersKind(alert.kind),
+    `Hay mensajes del CRM que no les están llegando a varios clientes. El último: ${alert.text} Para no llenarte de avisos, por 10 minutos no se avisa uno por uno: en la bandeja los que no llegaron salen en rojo, "No entregado"; si no ves alguno ahí, revisa los chats de WhatsApp en el celular. ${alert.hint ?? "Escríbeles desde el celular."}`
+  )
   return "summarized"
 }
 

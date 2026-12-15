@@ -209,7 +209,9 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
   sale un solo aviso "(varios clientes)" que manda a la bandeja, y nada más
   hasta que pasen los 10 min (cuenta clientes, no avisos; en memoria, por
   instancia). Lo que no queda en rojo en la bandeja (no se encontró el
-  mensaje, o no se pudo anotar) siempre avisa. El webhook responde
+  mensaje, o no se pudo anotar) no pasa por ese freno. Si el tope propio de
+  `notify-admin.ts` (5 por tipo en 10 min) retiene un aviso, sale el
+  "(varios clientes)" en su lugar: ninguna falla se calla. El webhook responde
   200 al instante (Telnyx espera hasta 10 s y repite enseguida, sin pausa) y
   sigue con `waitUntil` dentro de `maxDuration` (60 s). El 40015 nunca se
   reenvía; si se repite, pedirle a soporte de Telnyx que revise su filtro.

@@ -147,6 +147,31 @@ test("an insert the database refuses stops the sweep instead of failing ~120 tim
   assert.equal(errors.length, 1, "logged once")
 })
 
+test("a passing connection failure on one insert skips that contact, not the whole sweep", async () => {
+  // PGRST003: PostgREST timed out waiting for a free database connection.
+  const db = world(30)
+  const realFrom = db.from.bind(db)
+  let failed = false
+  db.from = (table: string) => {
+    const query = realFrom(table)
+    if (table !== "crm_tasks" || failed) return query
+    const realInsert = query.insert.bind(query)
+    query.insert = ((row: Row) => {
+      if (failed) return realInsert(row)
+      failed = true
+      return Promise.resolve({ data: null, error: { code: "PGRST003", message: "Timed out acquiring connection" } })
+    }) as typeof query.insert
+    return query
+  }
+  const { value: result, errors } = await quietly(() =>
+    generateFollowups(db.client, { deadline: LATER })
+  )
+  assert.equal(failed, true)
+  assert.equal(result.error, undefined)
+  assert.equal(result.created, 15, "the cap is still reached")
+  assert.equal(errors.length, 1)
+})
+
 test("a task someone cancelled or completed is not made again until the customer writes", async () => {
   for (const closedAs of ["cancelled", "completed"]) {
     const db = world(1)

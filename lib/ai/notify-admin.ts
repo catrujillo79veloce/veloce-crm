@@ -193,13 +193,15 @@ export function claimFailureAlert(kind: string, subject?: string, now = Date.now
  * channels (WhatsApp + push) so a single dead channel doesn't hide the outage.
  * `kind` is a short, stable label used for debouncing (e.g. "Bot de IA caído");
  * `subject` (e.g. the customer) makes the debounce per kind + subject.
+ * Returns false when the debounce or the burst cap held it back (nothing
+ * sent), true when it was sent (each channel's own failure is only logged).
  */
 export async function alertAdminSystemFailure(
   kind: string,
   detail: string,
   opts: { subject?: string } = {}
-): Promise<void> {
-  if (!claimFailureAlert(kind, opts.subject)) return
+): Promise<boolean> {
+  if (!claimFailureAlert(kind, opts.subject)) return false
 
   const alert = `🚨 *Falla del CRM Veloce*
 
@@ -231,4 +233,5 @@ ${detail}
   } else if (!wa.value.ok) {
     console.error(`[AlertAdmin] WhatsApp ping failed for "${kind}":`, wa.value.error)
   }
+  return true
 }
