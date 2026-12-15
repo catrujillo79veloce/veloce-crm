@@ -6,18 +6,32 @@
 // cracks. Also builds the daily digest text for the admin.
 //
 // "Hot" = contact carries one of the buying-intent tags applied by the intent
-// classifier (interes_compra, separar_bici, agendar_visita).
+// classifier (interes_compra, separar_bici, agendar_visita); see hot-contacts.ts.
 // ---------------------------------------------------------------------------
 
 import type { createAdminClient } from "@/lib/supabase/admin"
+import { hotContactIds, sweepUntil, type SweepOptions } from "@/lib/ai/hot-contacts"
 
 type AdminClient = ReturnType<typeof createAdminClient>
 
-const HOT_TAGS = ["interes_compra", "separar_bici", "agendar_visita"]
+/** Default cap on tasks created per run (the first runs find ~120 at once). */
+const MAX_FOLLOWUP_TASKS_PER_RUN = 15
 
-interface GenerateResult {
+export interface GenerateOptions extends SweepOptions {
+  /** Most tasks created in one run. Default MAX_FOLLOWUP_TASKS_PER_RUN. */
+  maxCreate?: number
+}
+
+export interface GenerateResult {
   created: number
   skipped: number
+  /** Hot contacts checked this run, out of `total`. */
+  processed: number
+  total: number
+  /** True if some hot contacts were not checked (deadline or cap). */
+  cut: boolean
+  /** True if the run stopped because it reached `maxCreate`. */
+  capped: boolean
 }
 
 async function getSetting(supabase: AdminClient, key: string): Promise<unknown> {
@@ -30,120 +44,137 @@ async function getSetting(supabase: AdminClient, key: string): Promise<unknown> 
 }
 
 /**
- * Scan hot leads and create follow-up tasks for ones that have gone quiet.
+ * Scan hot leads (most recently tagged first, a few at a time, starting none
+ * after `opts.deadline`) and create follow-up tasks for ones that have gone
+ * quiet, at most `opts.maxCreate` per run.
  */
 export async function generateFollowups(
-  supabase: AdminClient
+  supabase: AdminClient,
+  opts: GenerateOptions
 ): Promise<GenerateResult> {
+  const none: GenerateResult = {
+    created: 0,
+    skipped: 0,
+    processed: 0,
+    total: 0,
+    cut: false,
+    capped: false,
+  }
   const autoCreate = await getSetting(supabase, "followup_auto_create")
-  if (autoCreate === false) return { created: 0, skipped: 0 }
+  if (autoCreate === false) return none
 
   const staleDays = Number((await getSetting(supabase, "followup_stale_days")) ?? 2)
+  const maxCreate = Math.max(0, opts.maxCreate ?? MAX_FOLLOWUP_TASKS_PER_RUN)
   const now = Date.now()
   const staleBefore = new Date(now - staleDays * 24 * 3600 * 1000).toISOString()
   const notTooOld = new Date(now - 21 * 24 * 3600 * 1000).toISOString()
 
-  // 1. Resolve hot tag IDs
-  const { data: tags } = await supabase
-    .from("crm_tags")
-    .select("id, name")
-    .in("name", HOT_TAGS)
-
-  const tagIds = (tags ?? []).map((t) => t.id)
-  if (tagIds.length === 0) return { created: 0, skipped: 0 }
-
-  // 2. Contacts carrying a hot tag
-  const { data: tagged } = await supabase
-    .from("crm_contact_tags")
-    .select("contact_id")
-    .in("tag_id", tagIds)
-
-  const contactIds = Array.from(
-    new Set((tagged ?? []).map((r) => r.contact_id as string))
-  )
-  if (contactIds.length === 0) return { created: 0, skipped: 0 }
+  // Contacts carrying a hot tag, newest first
+  const contactIds = await hotContactIds(supabase)
+  if (contactIds.length === 0) return none
 
   let created = 0
   let skipped = 0
+  // Tasks created or being created: claimed before the insert's await, so
+  // workers running side by side can never pass maxCreate together.
+  let claimed = 0
 
-  for (const contactId of contactIds) {
-    // Skip if a pending follow-up task already exists
-    const { data: existing } = await supabase
-      .from("crm_tasks")
-      .select("id")
-      .eq("contact_id", contactId)
-      .eq("task_type", "followup")
-      .in("status", ["pending", "in_progress"])
-      .limit(1)
-    if (existing && existing.length > 0) {
-      skipped++
-      continue
-    }
+  const sweep = await sweepUntil(
+    contactIds,
+    async (contactId) => {
+      if (claimed >= maxCreate) return "stop"
 
-    // Skip if the contact already has an active reservation or appointment
-    const { data: activeRes } = await supabase
-      .from("crm_reservations")
-      .select("id")
-      .eq("contact_id", contactId)
-      .in("status", ["pending_payment", "reserved"])
-      .limit(1)
-    if (activeRes && activeRes.length > 0) {
-      skipped++
-      continue
-    }
+      // Skip if a pending follow-up task already exists
+      const { data: existing } = await supabase
+        .from("crm_tasks")
+        .select("id")
+        .eq("contact_id", contactId)
+        .eq("task_type", "followup")
+        .in("status", ["pending", "in_progress"])
+        .limit(1)
+      if (existing && existing.length > 0) {
+        skipped++
+        return
+      }
 
-    // Last interaction: must be in the stale window (quiet for staleDays,
-    // but not older than 21 days — beyond that it's cold, not a follow-up)
-    const { data: lastInts } = await supabase
-      .from("crm_interactions")
-      .select("occurred_at, direction")
-      .eq("contact_id", contactId)
-      .order("occurred_at", { ascending: false })
-      .limit(1)
+      // Skip if the contact already has an active reservation or appointment
+      const { data: activeRes } = await supabase
+        .from("crm_reservations")
+        .select("id")
+        .eq("contact_id", contactId)
+        .in("status", ["pending_payment", "reserved"])
+        .limit(1)
+      if (activeRes && activeRes.length > 0) {
+        skipped++
+        return
+      }
 
-    const last = lastInts?.[0]
-    if (!last) {
-      skipped++
-      continue
-    }
-    const lastAt = last.occurred_at as string
-    if (lastAt > staleBefore || lastAt < notTooOld) {
-      // Too fresh (still in conversation) or too old (cold)
-      skipped++
-      continue
-    }
+      // Last interaction: must be in the stale window (quiet for staleDays,
+      // but not older than 21 days — beyond that it's cold, not a follow-up)
+      const { data: lastInts } = await supabase
+        .from("crm_interactions")
+        .select("occurred_at, direction")
+        .eq("contact_id", contactId)
+        .order("occurred_at", { ascending: false })
+        .limit(1)
 
-    // Fetch contact name for the task title
-    const { data: contact } = await supabase
-      .from("crm_contacts")
-      .select("first_name, last_name")
-      .eq("id", contactId)
-      .maybeSingle()
-    const name = contact
-      ? `${contact.first_name}${contact.last_name ? " " + contact.last_name : ""}`
-      : "Cliente"
+      const last = lastInts?.[0]
+      if (!last) {
+        skipped++
+        return
+      }
+      const lastAt = last.occurred_at as string
+      if (lastAt > staleBefore || lastAt < notTooOld) {
+        // Too fresh (still in conversation) or too old (cold)
+        skipped++
+        return
+      }
 
-    const { error } = await supabase.from("crm_tasks").insert({
-      title: `Seguir cliente interesado: ${name}`,
-      description:
-        "Lead con intención de compra que lleva días sin responder. Escríbele para retomar y cerrar.",
-      contact_id: contactId,
-      status: "pending",
-      priority: "high",
-      due_date: new Date().toISOString(),
-      task_type: "followup",
-      source: "auto",
-    })
+      // Fetch contact name for the task title
+      const { data: contact } = await supabase
+        .from("crm_contacts")
+        .select("first_name, last_name")
+        .eq("id", contactId)
+        .maybeSingle()
+      const name = contact
+        ? `${contact.first_name}${contact.last_name ? " " + contact.last_name : ""}`
+        : "Cliente"
 
-    if (error) {
-      console.error("[Followups] Insert failed:", error)
-      skipped++
-    } else {
-      created++
-    }
+      // Another worker may have reached the cap while this one was reading.
+      if (claimed >= maxCreate) return "stop"
+      claimed++
+
+      const { error } = await supabase.from("crm_tasks").insert({
+        title: `Seguir cliente interesado: ${name}`,
+        description:
+          "Lead con intención de compra que lleva días sin responder. Escríbele para retomar y cerrar.",
+        contact_id: contactId,
+        status: "pending",
+        priority: "high",
+        due_date: new Date().toISOString(),
+        task_type: "followup",
+        source: "auto",
+      })
+
+      if (error) {
+        console.error("[Followups] Insert failed:", error)
+        claimed--
+        skipped++
+      } else {
+        created++
+      }
+    },
+    opts
+  )
+
+  const capped = created >= maxCreate
+  if (sweep.cut) {
+    console.warn(
+      `[Followups] Run cut ${capped ? `at the cap of ${maxCreate} tasks` : "by its deadline"}: ` +
+        `${sweep.processed} of ${sweep.total} hot contacts checked`
+    )
   }
-
-  return { created, skipped }
+  return { created, skipped, ...sweep, capped }
 }
 
 /**

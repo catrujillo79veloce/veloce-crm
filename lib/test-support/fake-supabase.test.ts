@@ -91,3 +91,33 @@ test("the contact foreign key of a message: off unless asked for", async () => {
   assert.equal((await strict.client.from("crm_interactions").insert({ contact_id: "c-1" })).error, null)
   assert.equal(strict.table("crm_interactions").length, 1)
 })
+
+test("order by several columns, range pages, and not-in with PostgREST's list text", async () => {
+  const db = new FakeSupabase({
+    t: [
+      { k: "b", n: 1, status: "won" },
+      { k: "a", n: 2, status: "new" },
+      { k: "a", n: 1, status: "lost" },
+      { k: "c", n: 3, status: "contacted" },
+    ],
+  })
+  const sorted = await db.client
+    .from("t")
+    .select("*")
+    .order("k", { ascending: true })
+    .order("n", { ascending: false })
+  assert.deepEqual(
+    (sorted.data as { k: string; n: number }[]).map((r) => `${r.k}${r.n}`),
+    ["a2", "a1", "b1", "c3"]
+  )
+  const page = await db.client.from("t").select("*").order("n").order("k").range(1, 2)
+  assert.deepEqual(
+    (page.data as { k: string; n: number }[]).map((r) => `${r.k}${r.n}`),
+    ["b1", "a2"]
+  )
+  const open = await db.client.from("t").select("*").not("status", "in", "(won,lost)")
+  assert.deepEqual(
+    (open.data as { status: string }[]).map((r) => r.status),
+    ["new", "contacted"]
+  )
+})

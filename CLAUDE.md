@@ -60,6 +60,15 @@ Otras piezas:
   `vercel.json`). Solo si el bot escribió de último y el cliente lleva 8–23 h en
   silencio; nunca si una persona escribió de último. Interruptor:
   `crm_app_settings.followup_messages_enabled`.
+- `/api/cron/followups` (~8 AM, sin IA, no escribe a clientes): crea/avanza el
+  lead de cada contacto "caliente" (`pipeline.ts`), crea tareas "Seguir cliente
+  interesado" (`followups.ts`, máximo 15 por corrida) y manda el resumen al
+  operador. De septiembre al 14-dic se cortaba a los 60 s en el primer paso y
+  las tareas y el resumen nunca corrieron. Ahora (`hot-contacts.ts`) va de los
+  etiquetados más recientes a los más viejos, 6 a la vez, cada paso con su
+  límite de tiempo (función de 300 s); el resultado queda en el log
+  `[CronFollowups]`. Interruptores: `followup_auto_create`,
+  `followup_digest_enabled`.
 - `should-reply.ts`: si alguien del equipo escribe desde el CRM, el bot se pausa
   **30 minutos** con ese cliente (el reloj se reinicia con cada mensaje humano).
   El interruptor manual de la bandeja lo apaga sin límite (sin `ai_paused_at`).

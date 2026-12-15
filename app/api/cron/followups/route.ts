@@ -7,12 +7,23 @@ import { runPipelineAutomation } from "@/lib/ai/pipeline"
 // ---------------------------------------------------------------------------
 // GET /api/cron/followups
 //
-// Daily job: (1) auto-create follow-up tasks for hot leads that went quiet,
-// (2) send the admin a WhatsApp digest of follow-ups due today.
-// Protected by CRON_SECRET when configured.
+// Daily job, no AI and nothing sent to customers: (0) create/advance the lead
+// of every hot contact, (1) auto-create follow-up tasks for hot leads that
+// went quiet, (2) send the operator a WhatsApp digest of follow-ups due today.
+// Protected by CRON_SECRET.
+//
+// Each step has its own deadline on one clock, so a long step 0 can no longer
+// starve steps 1 and 2 (until Dec 2026 step 0 ran out the 60 s limit every
+// day and steps 1-2 never ran). Steps 0-1 go newest-tagged first and stop
+// taking contacts at their deadline; the result is logged as one line.
 // ---------------------------------------------------------------------------
 
-export const maxDuration = 60
+// Hobby with Fluid compute allows up to 300 s. The deadlines below leave the
+// digest a full minute; a normal run takes well under one.
+export const maxDuration = 300
+
+const PIPELINE_DEADLINE_MS = 120_000
+const FOLLOWUPS_DEADLINE_MS = 240_000
 
 
 export async function GET(request: NextRequest) {
@@ -26,12 +37,17 @@ export async function GET(request: NextRequest) {
   }
 
   const supabase = createAdminClient()
+  const t0 = Date.now()
 
   // 0. Sync the sales pipeline (create/advance leads from signals)
-  const pipeline = await runPipelineAutomation(supabase)
+  const pipeline = await runPipelineAutomation(supabase, {
+    deadline: t0 + PIPELINE_DEADLINE_MS,
+  })
 
-  // 1. Auto-create follow-up tasks
-  const result = await generateFollowups(supabase)
+  // 1. Auto-create follow-up tasks (capped per run, see followups.ts)
+  const result = await generateFollowups(supabase, {
+    deadline: t0 + FOLLOWUPS_DEADLINE_MS,
+  })
 
   // 2. Build + send the admin digest
   let digestSent = false
@@ -41,11 +57,16 @@ export async function GET(request: NextRequest) {
     digestSent = sent.ok
   }
 
+  const ms = Date.now() - t0
+  console.log("[CronFollowups]", JSON.stringify({ pipeline, followups: result, digestSent, ms }))
+
   return NextResponse.json({
     status: "ok",
     pipeline,
     created: result.created,
     skipped: result.skipped,
+    followups: result,
     digestSent,
+    ms,
   })
 }

@@ -11,7 +11,10 @@ import { runAutoFollowups } from "@/lib/ai/auto-followup"
 // may only fire once a day, so the two runs are two entries.
 // ---------------------------------------------------------------------------
 
-export const maxDuration = 60
+// The run starts no new batch after 40 s (auto-followup.ts); 300 s
+// (Hobby + Fluid compute) is only headroom for a batch started just before
+// that with a slow AI reply plus its retry and a slow send.
+export const maxDuration = 300
 
 export async function GET(request: NextRequest) {
   // Fail closed: this endpoint sends messages to customers.

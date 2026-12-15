@@ -3,8 +3,8 @@
 //
 // Covers the query-builder calls the bot's reply path uses (select / insert /
 // update with eq, neq, in, is, like, ilike, not, gte, lte, gt, lt, contains
-// (jsonb @>), or, order, limit, single, maybeSingle), so a test can run the
-// real functions against a small
+// (jsonb @>), or, order, limit, range, single, maybeSingle), so a test can run
+// the real functions against a small
 // table set and then look at what they wrote. Not a database: no joins, no
 // RPC, and `or` understands only flat "col.op.value" lists.
 //
@@ -155,8 +155,15 @@ function test(op: string, a: unknown, b: unknown): boolean {
       return a != null && compare(a, b) < 0
     case "lte":
       return a != null && compare(a, b) <= 0
-    case "in":
-      return Array.isArray(b) && b.some((v) => equal(a, v))
+    case "in": {
+      // An array from .in(), or PostgREST's "(a,b)" text from .not(col, "in", ...).
+      const list = Array.isArray(b)
+        ? b
+        : typeof b === "string" && /^\(.*\)$/.test(b)
+          ? b.slice(1, -1).split(",")
+          : null
+      return list !== null && list.some((v) => equal(a, v))
+    }
     case "like":
     case "ilike":
       return a != null && likePattern(String(b), op === "ilike").test(String(a))
@@ -170,8 +177,9 @@ class FakeQuery implements PromiseLike<Result> {
   private payload: Row | Row[] = {}
   private returning = false
   private filters: ((row: Row) => boolean)[] = []
-  private sort: { column: string; ascending: boolean } | null = null
+  private sort: { column: string; ascending: boolean }[] = []
   private max: number | null = null
+  private skip = 0
   private shape: "many" | "single" | "maybeSingle" = "many"
 
   constructor(
@@ -247,12 +255,19 @@ class FakeQuery implements PromiseLike<Result> {
     this.filters.push((row) => conditions.some((c) => c(row)))
     return this
   }
+  /** Each call adds a sort key after the earlier ones, as in PostgREST. */
   order(column: string, opts: { ascending?: boolean } = {}): this {
-    this.sort = { column, ascending: opts.ascending ?? true }
+    this.sort.push({ column, ascending: opts.ascending ?? true })
     return this
   }
   limit(n: number): this {
     this.max = n
+    return this
+  }
+  /** Rows `from` to `to`, both included (0-based). */
+  range(from: number, to: number): this {
+    this.skip = from
+    this.max = to - from + 1
     return this
   }
   single(): this {
@@ -337,14 +352,16 @@ class FakeQuery implements PromiseLike<Result> {
       if (!this.returning) return { data: null, error: null }
     } else {
       out = rows.filter((r) => this.filters.every((f) => f(r)))
-      if (this.sort) {
-        const { column, ascending } = this.sort
+      if (this.sort.length > 0) {
         out = [...out].sort((a, b) => {
-          const d = compare(read(a, column), read(b, column))
-          return ascending ? d : -d
+          for (const { column, ascending } of this.sort) {
+            const d = compare(read(a, column), read(b, column))
+            if (d !== 0) return ascending ? d : -d
+          }
+          return 0
         })
       }
-      if (this.max !== null) out = out.slice(0, this.max)
+      out = out.slice(this.skip, this.max === null ? undefined : this.skip + this.max)
     }
 
     const copies = out.map((r) => ({ ...r }))
