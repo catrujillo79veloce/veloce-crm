@@ -83,6 +83,8 @@ interface MessageComposerProps {
 
 type Mode = "message" | "note"
 
+const WAIT_FOR_UPLOAD = "Espera a que termine de subir el archivo y vuelve a enviar: todavía no ha salido nada."
+
 export default function MessageComposer({
   contact,
   channelType,
@@ -127,12 +129,17 @@ export default function MessageComposer({
   }, [])
   const { toast } = useToast()
   // After a send, the cursor goes back to the box once it is unlocked
-  // (focus on a disabled box does nothing).
+  // (focus on a disabled box does nothing). Only if the operator has not
+  // moved on to another field meanwhile: what they type in the search box
+  // must not land in the chat.
   const refocusRef = useRef(false)
   useEffect(() => {
     if (sending || !refocusRef.current) return
     refocusRef.current = false
-    textareaRef.current?.focus()
+    const box = textareaRef.current
+    const active = document.activeElement
+    if (active && active !== document.body && active !== box) return
+    box?.focus()
   }, [sending])
   // An upload belongs to the chat it started in: when it ends with another
   // chat open (or, on a phone, none), its file must not land in that box.
@@ -254,6 +261,7 @@ export default function MessageComposer({
           failedUpload("Error subiendo el archivo")
         } finally {
           setUploading(false)
+          setError((e) => (e === WAIT_FOR_UPLOAD ? "" : e))
         }
       }
       if (fileInputRef.current) fileInputRef.current.value = ""
@@ -300,6 +308,7 @@ export default function MessageComposer({
         failedUpload("Error subiendo la nota de voz")
       } finally {
         setUploading(false)
+        setError((e) => (e === WAIT_FOR_UPLOAD ? "" : e))
       }
     },
     [contact.id, uploadTarget, toast]
@@ -439,10 +448,14 @@ export default function MessageComposer({
 
   const handleSend = useCallback(async () => {
     const trimmed = text.trim()
-    if (!trimmed && (isNote || !attachment)) return
+    if (sending) return
     // Like the Send button: not while a file is still uploading (Enter would
-    // send the text without it).
-    if (sending || uploading) return
+    // send the text without it). Said, so it is not taken for sent.
+    if (uploading) {
+      setError(WAIT_FOR_UPLOAD)
+      return
+    }
+    if (!trimmed && (isNote || !attachment)) return
     setError("")
     // What goes out is what the box holds now: nothing may change it on the
     // way (the box and every button that writes in it are locked while
