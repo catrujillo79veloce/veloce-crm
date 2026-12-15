@@ -25,6 +25,7 @@ import EmojiPicker from "./EmojiPicker"
 import MentionPicker, { type MentionablePerson } from "./MentionPicker"
 import { Package, Smile } from "lucide-react"
 import { addInternalNote } from "@/app/actions/conversations"
+import { useToast } from "@/components/ui/Toast"
 import {
   pickVoiceMime,
   baseMime,
@@ -113,10 +114,18 @@ export default function MessageComposer({
   } | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
-  // The chat open now. The composer stays mounted when another chat opens: a
-  // send answered after that must not wipe what is being written there.
+  // The chat open now: the composer stays mounted when another chat opens.
   const contactIdRef = useRef(contact.id)
   contactIdRef.current = contact.id
+  // On a phone, going back to the list closes the chat, composer included.
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  const { toast } = useToast()
   const [recording, setRecording] = useState(false)
   const [recordSeconds, setRecordSeconds] = useState(0)
   const recorderRef = useRef<MediaRecorder | null>(null)
@@ -397,7 +406,32 @@ export default function MessageComposer({
     if (sending) return
     setError("")
     const sentTo = contact.id
+    const sentToName =
+      [contact.first_name, contact.last_name].filter(Boolean).join(" ") || "el otro cliente"
     const sentAt = Date.now()
+    const sentText = text
+    const sentAttachment = attachment
+    const stillOpen = () => mountedRef.current && contactIdRef.current === sentTo
+    // The composer stays mounted when another chat opens, and its box with
+    // it. What was written for this customer must not stay there, ready to
+    // go to the next one: empty it of that, and only that.
+    const clearSent = () => {
+      setText((t) => (t === sentText ? "" : t))
+      setAttachment((a) => (a === sentAttachment ? null : a))
+    }
+    // Shown under the box when the chat is still open; when another one is,
+    // a notice that names the customer, so it is not read as this chat's.
+    const failed = (message: string) => {
+      if (stillOpen()) {
+        setError(message)
+        return
+      }
+      clearSent()
+      toast(
+        "error",
+        `${isNote ? "No se guardó la nota de" : "No le llegó el mensaje a"} ${sentToName}: ${message}. Ábrelo y vuelve a escribirlo.`
+      )
+    }
 
     if (isNote) {
       setSending(true)
@@ -409,16 +443,14 @@ export default function MessageComposer({
         )
         if (result?.success && result.interaction) {
           onMessageSent(result.interaction, sentAt)
-          if (contactIdRef.current === sentTo) {
-            setText("")
-            setMentionedIds(new Set())
-            textareaRef.current?.focus()
-          }
+          clearSent()
+          setMentionedIds(new Set())
+          if (stillOpen()) textareaRef.current?.focus()
         } else {
-          setError(result?.error || "No se pudo guardar la nota")
+          failed(result?.error || "No se pudo guardar la nota")
         }
       } catch {
-        setError("Error de conexión")
+        failed("Error de conexión")
       } finally {
         setSending(false)
       }
@@ -468,7 +500,9 @@ export default function MessageComposer({
           type: channelType,
           direction: "outbound",
           subject: null,
-          body: outgoing,
+          // As the send routes store it (trimmed): a signature saved with a
+          // line break at the end must not keep the bubble from matching.
+          body: outgoing.trim(),
           media_url: attachment?.url ?? null,
           media_type: attachment?.kind ?? null,
           media_mime: attachment?.mime ?? null,
@@ -479,25 +513,25 @@ export default function MessageComposer({
           created_at: new Date().toISOString(),
         }
         onMessageSent(newInteraction, sentAt)
-        if (contactIdRef.current === sentTo) {
-          setText("")
-          setAttachment(null)
-          textareaRef.current?.focus()
-        }
+        clearSent()
+        if (stillOpen()) textareaRef.current?.focus()
       } else {
-        setError(result.error || "Error al enviar")
+        failed(result.error || "Error al enviar")
       }
     } catch {
-      setError("Error de conexion")
+      failed("Error de conexion")
     } finally {
       setSending(false)
     }
   }, [
+    toast,
     text,
     attachment,
     sending,
     channelType,
     contact.id,
+    contact.first_name,
+    contact.last_name,
     onMessageSent,
     signature,
     isNote,

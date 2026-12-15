@@ -101,37 +101,51 @@ test("mergeThread: optimistic bubbles stay until a stored message matches them",
   )
 })
 
-// Two photos sent without text: same direction, same empty body.
-const photo = (id: string, s: number) =>
-  msg(id, s, { direction: "outbound", body: "", media_type: "image", media_url: `u-${id}` })
+// Photos sent without text: same direction, same empty body. `file` is the
+// link the send routes store as it was sent.
+const photo = (id: string, s: number, file: string) =>
+  msg(id, s, { direction: "outbound", body: "", media_type: "image", media_url: file })
+// A text the operator sent: "ok" twice is the hard case.
+const sentText = (id: string, s: number, body = "ok") =>
+  msg(id, s, { direction: "outbound", body, media_type: null, media_url: null })
 
-test("sameMessage: a photo and a voice note, both without text, are not the same", () => {
-  const voice = msg("v", 10, { direction: "outbound", body: "", media_type: "audio" })
-  assert.equal(sameMessage(photo("p", 10), voice), false)
-  assert.equal(sameMessage(photo("p", 10), photo("q", 12)), true)
+test("sameMessage: each part must match", () => {
+  assert.equal(sameMessage(sentText("a", 10), sentText("b", 12)), true)
+  assert.equal(sameMessage(sentText("a", 10), { ...sentText("b", 12), direction: "inbound" }), false, "direction")
+  assert.equal(sameMessage(sentText("a", 10), sentText("b", 12, "ok!")), false, "text")
+  assert.equal(sameMessage(sentText("a", 10), sentText("b", 39)), true, "29 s apart")
+  assert.equal(sameMessage(sentText("a", 10), sentText("b", 41)), false, "31 s apart")
   assert.equal(
-    sameMessage(
-      msg("a", 10, { body: "hola", media_type: null }),
-      msg("b", 10, { body: "hola", media_type: undefined })
-    ),
+    sameMessage(sentText("a", 10), msg("b", 10, { direction: "outbound", body: "ok", media_type: undefined, media_url: undefined })),
     true,
-    "a text bubble (null) and its row without the field"
+    "a text bubble (null) and its row without the fields"
   )
 })
 
-test("addSent: the bubble is left out when its own row came during the send", () => {
-  const row = photo("r1", 11)
-  const thread = addSent([msg("1", 1), row], photo("temp-1", 12), new Set(["r1"]))
+test("sameMessage: two photos, or a photo and a voice note, without text are not the same", () => {
+  const voice = msg("v", 10, { direction: "outbound", body: "", media_type: "audio", media_url: "f1" })
+  assert.equal(sameMessage(photo("p", 10, "f1"), voice), false, "same link, another kind")
+  assert.equal(sameMessage(photo("p", 10, "f1"), photo("q", 12, "f2")), false, "another file")
+  assert.equal(sameMessage(photo("temp-1", 10, "f1"), photo("r1", 11, "f1")), true, "the bubble and its row")
+})
+
+test("addSent: the bubble is left out when its own row came on screen during the send", () => {
+  const thread = addSent([msg("1", 1), sentText("r1", 11)], sentText("temp-1", 12), new Set(["r1"]))
   assert.deepEqual(thread.map((m) => m.id), ["1", "r1"])
 })
 
 test("addSent: an equal message sent earlier does not hide the second one's bubble", () => {
-  // r1 (first photo) came before the second send started: the second photo's
-  // bubble shows at once, not when its row comes.
-  const thread = addSent([photo("r1", 1)], photo("temp-2", 10), new Set())
+  // r1 (the first "ok") came on screen before the second send started.
+  const thread = addSent([sentText("r1", 1)], sentText("temp-2", 10), new Set())
   assert.deepEqual(thread.map((m) => m.id), ["r1", "temp-2"])
   // Its row arrives: it takes the bubble's place.
-  assert.deepEqual(addArrived(thread, photo("r2", 11)).map((m) => m.id), ["r1", "r2"])
+  assert.deepEqual(addArrived(thread, sentText("r2", 11)).map((m) => m.id), ["r1", "r2"])
+})
+
+test("addSent: something else arriving during the send (the customer's reply) does not hide the bubble", () => {
+  const reply = msg("c1", 11, { body: "gracias" })
+  const thread = addSent([sentText("r0", 1), reply], sentText("temp-1", 12), new Set(["c1"]))
+  assert.deepEqual(thread.map((m) => m.id), ["r0", "c1", "temp-1"])
 })
 
 test("addSent: a stored row (a note) replaces the copy realtime brought without the author", () => {
@@ -141,16 +155,36 @@ test("addSent: a stored row (a note) replaces the copy realtime brought without 
   assert.equal(thread.length, 2)
   assert.equal((thread[1] as Interaction & { team_member?: { full_name: string } }).team_member?.full_name, "Ana")
   assert.deepEqual(addSent([msg("1", 1)], withAuthor, new Set()).map((m) => m.id), ["1", "n1"])
+  // A second note with the same text is its own row: it is added, never
+  // taken for the first one.
+  const second = msg("n2", 6, { type: "note", body: "nota" })
+  assert.deepEqual(addSent(thread, second, new Set(["n1", "n2"])).map((m) => m.id), ["1", "n1", "n2"])
 })
 
 test("addArrived: a row takes the place of one bubble only", () => {
-  // Two photos sent in a row, both answered before realtime brought either.
-  const thread = [msg("1", 1), photo("temp-1", 10), photo("temp-2", 12)]
-  const one = addArrived(thread, photo("r1", 10))
+  // "ok" twice, both answered before realtime brought either.
+  const thread = [msg("1", 1), sentText("temp-1", 10), sentText("temp-2", 12)]
+  const one = addArrived(thread, sentText("r1", 10))
   assert.deepEqual(one.map((m) => m.id), ["1", "temp-2", "r1"])
-  const both = addArrived(one, photo("r2", 12))
+  const both = addArrived(one, sentText("r2", 12))
   assert.deepEqual(both.map((m) => m.id), ["1", "r1", "r2"])
-  assert.deepEqual(addArrived(both, photo("r2", 12)).map((m) => m.id), ["1", "r1", "r2"], "a repeat is not doubled")
+  assert.deepEqual(addArrived(both, sentText("r2", 12)).map((m) => m.id), ["1", "r1", "r2"], "a repeat is not doubled")
+})
+
+test("addArrived: a late event for a row a reload already showed leaves the other bubbles alone", () => {
+  // A reload put r1 on screen (and took temp-1's place); the second "ok" is
+  // still waiting for its row when r1's realtime event finally comes.
+  const thread = [sentText("r1", 10), sentText("temp-2", 12)]
+  assert.deepEqual(addArrived(thread, sentText("r1", 10)).map((m) => m.id), ["r1", "temp-2"])
+})
+
+test("ArrivalLog.noteAll: several keys at once, at the same time", () => {
+  const log = new ArrivalLog()
+  log.note("old", 1_000)
+  log.noteAll(["a", "b"], 5_000)
+  assert.deepEqual(Array.from(log.since(5_000)).sort(), ["a", "b"])
+  log.noteAll([], 200_000)
+  assert.deepEqual(Array.from(log.since(0)), [], "an empty call still forgets the old ones")
 })
 
 test("mergeConversations: a conversation realtime moved during the read keeps its newer message", () => {

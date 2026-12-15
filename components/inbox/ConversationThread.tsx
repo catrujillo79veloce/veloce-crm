@@ -127,8 +127,13 @@ export default function ConversationThread({
   // The contact on screen now, for a load that finishes after a switch.
   const contactIdRef = useRef(contact.id)
   contactIdRef.current = contact.id
-  // Messages realtime delivered, so a reload read meanwhile keeps them.
+  // Messages that came on screen and when: by realtime, so a reload read
+  // meanwhile keeps them; by realtime or a reload, so a send answered after
+  // its stored row showed adds no second bubble.
   const arrivalsRef = useRef(new ArrivalLog())
+  // What is on screen, read outside the state updaters.
+  const messagesRef = useRef(messages)
+  messagesRef.current = messages
 
   // Sync local state when the selected contact changes
   useEffect(() => {
@@ -248,6 +253,12 @@ export default function ConversationThread({
         // Keep what realtime delivered during the read, and the optimistic
         // bubbles the server hasn't caught up with yet.
         const arrived = arrivalsRef.current.since(startedAt)
+        // Rows this read puts on screen for the first time: one may be the
+        // stored row of a send still waiting for its answer (realtime down,
+        // or the chat reopened mid-send). Not the ones already shown: an old
+        // "ok" must not hide the bubble of a new one.
+        const shown = new Set(messagesRef.current.map((m) => m.id))
+        arrivalsRef.current.noteAll(rows.filter((r) => !shown.has(r.id)).map((r) => r.id))
         setMessages((prev) => mergeThread(prev, rows, arrived))
       }
       setLoading(false)

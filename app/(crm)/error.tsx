@@ -6,7 +6,7 @@
 // screen can be tried again.
 // ---------------------------------------------------------------------------
 
-import { startTransition, useEffect } from "react"
+import { useEffect, useTransition } from "react"
 import { useRouter } from "next/navigation"
 
 export default function CRMError({
@@ -17,19 +17,28 @@ export default function CRMError({
   reset: () => void
 }) {
   const router = useRouter()
+  const [retrying, startTransition] = useTransition()
 
   useEffect(() => {
     console.error("[CRM] screen error:", error)
   }, [error])
 
-  // reset() alone only draws again what the browser already has: enough when
-  // the error came from the browser, not when the server's part of the screen
-  // failed. Asking the server again covers both.
-  const retry = () =>
+  const retry = () => {
+    if (retrying) return
+    // An error from the browser only needs the screen drawn again. One from
+    // the server (it carries a digest) needs the server asked again, which
+    // reset() alone does not do. Without a connection that ask would make
+    // Next reload the whole page into the browser's offline page: draw again
+    // instead, and the box stays.
+    if (!error.digest || !navigator.onLine) {
+      reset()
+      return
+    }
     startTransition(() => {
       router.refresh()
       reset()
     })
+  }
 
   return (
     <div className="flex flex-col items-center justify-center gap-4 py-16 text-center">
@@ -41,9 +50,10 @@ export default function CRMError({
         <button
           type="button"
           onClick={retry}
-          className="rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-700"
+          disabled={retrying}
+          className="rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-700 disabled:opacity-60 disabled:cursor-wait"
         >
-          Reintentar
+          {retrying ? "Reintentando…" : "Reintentar"}
         </button>
         <button
           type="button"
