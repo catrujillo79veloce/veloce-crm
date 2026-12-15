@@ -9,6 +9,7 @@ import { useInboxAlerts } from "@/components/notifications/InboxAlerts"
 import { refreshConversations } from "@/app/actions/inbox"
 import { isUnread } from "@/lib/inbox/shared"
 import { ArrivalLog, mergeConversations } from "@/lib/inbox/live-merge"
+import { serverRead } from "@/lib/realtime/server-read"
 import ConversationList from "./ConversationList"
 import ConversationThread from "./ConversationThread"
 import type { ConversationSummary } from "@/lib/inbox/shared"
@@ -73,7 +74,9 @@ export default function InboxView({
     setSyncing(true)
     try {
       const startedAt = Date.now()
-      const fresh = await refreshConversations()
+      // Rejects on a non-list answer or no answer at all, so the list on
+      // screen stays (see server-read.ts).
+      const fresh = await serverRead(refreshConversations, Array.isArray, "refreshConversations")
       const arrived = arrivalsRef.current.since(startedAt)
       // Preserve the locally-cleared unread state of the conversation the user
       // is reading right now, so a poll can't make the badge reappear.

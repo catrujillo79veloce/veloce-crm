@@ -88,6 +88,7 @@ export interface LiveChannel {
   requestResync(): void
 }
 
+/** The longest wait before the jitter (with it, 24–36 s). */
 export const MAX_BACKOFF_MS = 30_000
 /** Joined this long without trouble: the next drop starts the backoff over. */
 export const STABLE_MS = 30_000

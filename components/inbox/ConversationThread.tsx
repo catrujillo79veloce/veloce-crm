@@ -316,12 +316,27 @@ export default function ConversationThread({
   }, [assignOpen])
 
   const handleMessageSent = (newMessage: Interaction) => {
-    // A stored row (an internal note) may already have come over realtime,
-    // and a reload read before it was saved must keep it.
-    if (!newMessage.id.startsWith("temp-")) arrivalsRef.current.note(newMessage.id)
-    setMessages((prev) =>
-      prev.some((m) => m.id === newMessage.id) ? prev : [...prev, newMessage]
-    )
+    // Sent here, answered after the operator opened another chat: not this
+    // thread's.
+    if (newMessage.contact_id !== contactIdRef.current) return
+    const optimistic = newMessage.id.startsWith("temp-")
+    // A stored row (an internal note): a reload read before it was saved
+    // must keep it.
+    if (!optimistic) arrivalsRef.current.note(newMessage.id)
+    setMessages((prev) => {
+      // Realtime brought it first, without the author's name: this copy has it.
+      if (prev.some((m) => m.id === newMessage.id)) {
+        return prev.map((m) => (m.id === newMessage.id ? newMessage : m))
+      }
+      // The bubble of a message whose stored row realtime already brought.
+      if (
+        optimistic &&
+        prev.some((m) => !m.id.startsWith("temp-") && sameMessage(m, newMessage))
+      ) {
+        return prev
+      }
+      return [...prev, newMessage]
+    })
   }
 
   return (

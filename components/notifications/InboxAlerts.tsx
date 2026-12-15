@@ -29,6 +29,7 @@ import { usePathname } from "next/navigation"
 import { useToast } from "@/components/ui/Toast"
 import { useLiveTable } from "@/lib/realtime/useLiveTable"
 import { getUnreadCount, markConversationRead } from "@/app/actions/inbox"
+import { isNumber, serverRead } from "@/lib/realtime/server-read"
 import { createClient } from "@/lib/supabase/client"
 
 const MESSAGE_TYPES = [
@@ -182,9 +183,11 @@ export default function InboxAlertsProvider({
   const seenRef = useRef<Set<string>>(new Set())
 
   // Returns the promise: useLiveTable waits for it before the next refresh.
+  // serverRead: a count that is not a number (a 504, the redirect to /login)
+  // or never comes must not reach the badge or hold the next refresh.
   const refresh = useCallback(
     () =>
-      getUnreadCount()
+      serverRead(getUnreadCount, isNumber, "getUnreadCount")
         .then(setUnread)
         .catch((e) => console.error("[InboxAlerts] unread refresh failed:", e)),
     []
@@ -193,7 +196,7 @@ export default function InboxAlertsProvider({
   const markRead = useCallback((contactId: string) => {
     setUnread((n) => Math.max(0, n - 1))
     markConversationRead(contactId)
-      .then(() => getUnreadCount())
+      .then(() => serverRead(getUnreadCount, isNumber, "getUnreadCount"))
       .then(setUnread)
       .catch((e) => console.error("[InboxAlerts] markRead failed:", e))
   }, [])

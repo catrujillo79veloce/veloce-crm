@@ -405,17 +405,22 @@ test("a real drop of the current channel reconnects, waiting longer each time", 
   assert.equal(live.server.socketConnects, 1, "letting the channel go kept the socket open")
 })
 
-for (const [random, wait] of [
-  [0, 800],
-  [1, 1_200],
+for (const [random, factor] of [
+  [0, 0.8],
+  [1, 1.2],
 ] as const) {
-  test(`the backoff has ±20 % jitter: ${wait} ms instead of 1 s`, async (t) => {
+  test(`the backoff has ±20 % jitter: every wait × ${factor}, the 30 s cap included`, async (t) => {
     // So channels (and phones) that failed together do not come back together.
     const live = start(t, { random: () => random, mode: "refuse" })
-    await live.advance(5_000)
-    const [first, second] = live.server.joins
-    // The first join is refused JOIN_MS after it reached the server.
-    assert.equal(second - (first + JOIN_MS), wait)
+    await live.advance(120_000)
+    const { joins } = live.server
+    // Each join is refused JOIN_MS after it reached the server; then the wait.
+    const waits = joins.slice(1).map((at, i) => at - joins[i] - JOIN_MS)
+    assert.ok(waits.length >= 7, `waits: ${waits.length}`)
+    assert.deepEqual(
+      waits,
+      [1, 2, 4, 8, 16, 30, 30, 30].slice(0, waits.length).map((s) => Math.round(s * 1000 * factor))
+    )
   })
 }
 
