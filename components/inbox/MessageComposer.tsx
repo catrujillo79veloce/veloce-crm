@@ -158,6 +158,9 @@ export default function MessageComposer({
     if (!uploading) setError((e) => (e === WAIT_FOR_UPLOAD ? "" : e))
   }, [uploading])
   const [recording, setRecording] = useState(false)
+  // While the browser opens the microphone (with the permission prompt, it
+  // can take seconds): it counts as recording for the buttons that attach.
+  const [micOpening, setMicOpening] = useState(false)
   const [recordSeconds, setRecordSeconds] = useState(0)
   const recorderRef = useRef<MediaRecorder | null>(null)
   const recordChunksRef = useRef<Blob[]>([])
@@ -242,6 +245,7 @@ export default function MessageComposer({
           else toast("error", `No se pudo subir el archivo para ${target.name}: ${message}.`)
         }
         setError("")
+        setProductPickerOpen(false)
         setUploading(true)
         try {
           const fd = new FormData()
@@ -343,12 +347,19 @@ export default function MessageComposer({
       )
       return
     }
+    // The voice note takes the attachment's place: a product picked now
+    // would be lost.
+    setProductPickerOpen(false)
+    setMicOpening(true)
     let stream: MediaStream
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true })
     } catch {
       setError("No hay permiso para usar el micrófono. Actívalo en el navegador e intenta de nuevo.")
       return
+    } finally {
+      // Drawn together with setRecording(true) below: no gap in between.
+      setMicOpening(false)
     }
     try {
       const recorder = new MediaRecorder(stream, { mimeType: mime })
@@ -455,9 +466,11 @@ export default function MessageComposer({
     const trimmed = text.trim()
     if (sending) return
     // Like the Send button: not while a file is still uploading (Enter would
-    // send the text without it). Said, so it is not taken for sent.
-    if (uploading) {
-      setError(WAIT_FOR_UPLOAD)
+    // send the text without it). Said, so it is not taken for sent. A note
+    // carries no file, so it does not wait. An error already shown (the
+    // upload failing in this same instant) is kept: it says more.
+    if (uploading && !isNote) {
+      setError((e) => (e && e !== WAIT_FOR_UPLOAD ? e : WAIT_FOR_UPLOAD))
       return
     }
     if (!trimmed && (isNote || !attachment)) return
@@ -480,9 +493,11 @@ export default function MessageComposer({
     // The composer stays mounted when another chat opens, and its box with
     // it. What was written for this customer must not stay there, ready to
     // go to the next one: empty it of that, and only that.
+    // A note carries no file: one attached in Mensaje stays there for the
+    // next message.
     const clearSent = () => {
       setText((t) => (t === sentText ? "" : t))
-      setAttachment((a) => (a === sentAttachment ? null : a))
+      if (!isNote) setAttachment((a) => (a === sentAttachment ? null : a))
       setMentionedIds((m) => (m === sentMentions ? new Set() : m))
     }
     // Shown under the box when the chat is still open; when another one is,
@@ -848,12 +863,12 @@ export default function MessageComposer({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              disabled={uploading || sending || recording}
+              disabled={uploading || sending || recording || micOpening}
               title="Adjuntar archivo o foto"
               className={cn(
                 "flex-shrink-0 w-9 h-9 rounded-lg flex items-center justify-center transition-colors border",
                 "bg-white border-gray-200 text-gray-500 hover:bg-gray-50 hover:text-veloce-600",
-                (uploading || sending || recording) && "opacity-50 cursor-not-allowed"
+                (uploading || sending || recording || micOpening) && "opacity-50 cursor-not-allowed"
               )}
             >
               <Paperclip className="w-4 h-4" />
@@ -886,29 +901,31 @@ export default function MessageComposer({
               <button
                 type="button"
                 onClick={startRecording}
-                disabled={uploading || sending || !!attachment}
+                disabled={uploading || sending || !!attachment || micOpening}
                 title="Grabar nota de voz"
                 className={cn(
                   "flex-shrink-0 w-9 h-9 rounded-lg flex items-center justify-center transition-colors border",
                   "bg-white border-gray-200 text-gray-500 hover:bg-gray-50 hover:text-veloce-600",
-                  (uploading || sending || !!attachment) && "opacity-50 cursor-not-allowed"
+                  (uploading || sending || !!attachment || micOpening) && "opacity-50 cursor-not-allowed"
                 )}
               >
                 <Mic className="w-4 h-4" />
               </button>
             )}
 
+            {/* The product's photo is an attachment: not while another one
+                is on its way (it would replace the product's photo). */}
             <button
               type="button"
               onClick={() => setProductPickerOpen((v) => !v)}
-              disabled={sending}
+              disabled={sending || uploading || recording || micOpening}
               title="Enviar producto del catálogo"
               className={cn(
                 "flex-shrink-0 w-9 h-9 rounded-lg flex items-center justify-center transition-colors border",
                 productPickerOpen
                   ? "bg-veloce-50 border-veloce-300 text-veloce-700"
                   : "bg-white border-gray-200 text-gray-500 hover:bg-gray-50 hover:text-veloce-600",
-                sending && "opacity-50 cursor-not-allowed"
+                (sending || uploading || recording || micOpening) && "opacity-50 cursor-not-allowed"
               )}
             >
               <Package className="w-4 h-4" />
@@ -977,7 +994,7 @@ export default function MessageComposer({
         {/* Send / Save button */}
         <button
           onClick={handleSend}
-          disabled={(!text.trim() && (isNote || !attachment)) || sending || uploading}
+          disabled={(!text.trim() && (isNote || !attachment)) || sending || (uploading && !isNote)}
           className={cn(
             "flex-shrink-0 h-9 rounded-lg flex items-center justify-center transition-colors px-3 gap-1.5 text-sm font-medium",
             isNote
