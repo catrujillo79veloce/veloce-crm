@@ -76,7 +76,8 @@ interface MessageComposerProps {
   contact: Contact
   channelType: InteractionType
   teamMembers: MentionablePerson[]
-  onMessageSent: (message: Interaction) => void
+  /** `sentAt`: when the send started (Date.now()). */
+  onMessageSent: (message: Interaction, sentAt: number) => void
 }
 
 type Mode = "message" | "note"
@@ -112,6 +113,10 @@ export default function MessageComposer({
   } | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  // The chat open now. The composer stays mounted when another chat opens: a
+  // send answered after that must not wipe what is being written there.
+  const contactIdRef = useRef(contact.id)
+  contactIdRef.current = contact.id
   const [recording, setRecording] = useState(false)
   const [recordSeconds, setRecordSeconds] = useState(0)
   const recorderRef = useRef<MediaRecorder | null>(null)
@@ -391,6 +396,8 @@ export default function MessageComposer({
     if (!trimmed && (isNote || !attachment)) return
     if (sending) return
     setError("")
+    const sentTo = contact.id
+    const sentAt = Date.now()
 
     if (isNote) {
       setSending(true)
@@ -400,13 +407,15 @@ export default function MessageComposer({
           trimmed,
           Array.from(mentionedIds)
         )
-        if (result.success && result.interaction) {
-          onMessageSent(result.interaction)
-          setText("")
-          setMentionedIds(new Set())
-          textareaRef.current?.focus()
+        if (result?.success && result.interaction) {
+          onMessageSent(result.interaction, sentAt)
+          if (contactIdRef.current === sentTo) {
+            setText("")
+            setMentionedIds(new Set())
+            textareaRef.current?.focus()
+          }
         } else {
-          setError(result.error || "No se pudo guardar la nota")
+          setError(result?.error || "No se pudo guardar la nota")
         }
       } catch {
         setError("Error de conexión")
@@ -469,10 +478,12 @@ export default function MessageComposer({
           occurred_at: new Date().toISOString(),
           created_at: new Date().toISOString(),
         }
-        onMessageSent(newInteraction)
-        setText("")
-        setAttachment(null)
-        textareaRef.current?.focus()
+        onMessageSent(newInteraction, sentAt)
+        if (contactIdRef.current === sentTo) {
+          setText("")
+          setAttachment(null)
+          textareaRef.current?.focus()
+        }
       } else {
         setError(result.error || "Error al enviar")
       }

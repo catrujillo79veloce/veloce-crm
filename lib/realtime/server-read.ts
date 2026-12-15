@@ -13,6 +13,12 @@
 //     resync and the safety poll (live-channel waits for it).
 //
 // serverRead turns both into a rejection the caller already handles.
+//
+// What it does not do: take the read out of Next's queue. Actions run one at
+// a time and the deadline counts from the call, so time spent waiting behind
+// another action counts too, and a read given up on still runs when its turn
+// comes, for nobody. That costs no more than before (one action in flight at
+// a time); the screen keeps what it shows and the next poll tries again.
 // ---------------------------------------------------------------------------
 
 /** Far longer than a read takes, even on a slow day (5–18 s were seen). */

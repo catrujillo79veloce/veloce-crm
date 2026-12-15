@@ -20,7 +20,7 @@ import { Avatar, LoadingSpinner } from "@/components/ui"
 import { useToast } from "@/components/ui/Toast"
 import { createClient } from "@/lib/supabase/client"
 import { useLiveTable } from "@/lib/realtime/useLiveTable"
-import { ArrivalLog, mergeThread, sameMessage } from "@/lib/inbox/live-merge"
+import { ArrivalLog, addArrived, addSent, mergeThread } from "@/lib/inbox/live-merge"
 import MessageComposer from "./MessageComposer"
 import MessageMedia from "./MessageMedia"
 import ContactTagsBar from "./ContactTagsBar"
@@ -273,13 +273,7 @@ export default function ConversationThread({
       ]
       if (!ALLOWED.includes(row.type)) return
       arrivalsRef.current.note(row.id)
-      setMessages((prev) => {
-        const cleaned = prev.filter(
-          (m) => !(m.id.startsWith("temp-") && sameMessage(m, row))
-        )
-        if (cleaned.some((m) => m.id === row.id)) return cleaned
-        return [...cleaned, row]
-      })
+      setMessages((prev) => addArrived(prev, row))
     },
     []
   )
@@ -315,28 +309,17 @@ export default function ConversationThread({
     }
   }, [assignOpen])
 
-  const handleMessageSent = (newMessage: Interaction) => {
+  const handleMessageSent = (newMessage: Interaction, sentAt: number) => {
     // Sent here, answered after the operator opened another chat: not this
     // thread's.
     if (newMessage.contact_id !== contactIdRef.current) return
-    const optimistic = newMessage.id.startsWith("temp-")
     // A stored row (an internal note): a reload read before it was saved
     // must keep it.
-    if (!optimistic) arrivalsRef.current.note(newMessage.id)
-    setMessages((prev) => {
-      // Realtime brought it first, without the author's name: this copy has it.
-      if (prev.some((m) => m.id === newMessage.id)) {
-        return prev.map((m) => (m.id === newMessage.id ? newMessage : m))
-      }
-      // The bubble of a message whose stored row realtime already brought.
-      if (
-        optimistic &&
-        prev.some((m) => !m.id.startsWith("temp-") && sameMessage(m, newMessage))
-      ) {
-        return prev
-      }
-      return [...prev, newMessage]
-    })
+    if (!newMessage.id.startsWith("temp-")) arrivalsRef.current.note(newMessage.id)
+    // Rows realtime delivered since the send started: one of them may be
+    // this message's own row, which makes its bubble unnecessary.
+    const arrivedSinceSend = arrivalsRef.current.since(sentAt)
+    setMessages((prev) => addSent(prev, newMessage, arrivedSinceSend))
   }
 
   return (

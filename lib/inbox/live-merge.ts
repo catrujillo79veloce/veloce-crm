@@ -41,14 +41,55 @@ const time = (iso: string) => new Date(iso).getTime()
 
 /** An optimistic bubble and the stored message it became. */
 export function sameMessage(
-  a: Pick<Interaction, "direction" | "body" | "occurred_at">,
-  b: Pick<Interaction, "direction" | "body" | "occurred_at">
+  a: Pick<Interaction, "direction" | "body" | "occurred_at" | "media_type">,
+  b: Pick<Interaction, "direction" | "body" | "occurred_at" | "media_type">
 ): boolean {
   return (
     a.direction === b.direction &&
     a.body === b.body &&
+    // A photo and a voice note both have an empty body.
+    (a.media_type ?? null) === (b.media_type ?? null) &&
     Math.abs(time(a.occurred_at) - time(b.occurred_at)) < 30_000
   )
+}
+
+const isBubble = (m: Interaction) => m.id.startsWith("temp-")
+
+/**
+ * The thread after realtime delivered a row. It takes the place of the oldest
+ * bubble it stands for, and only that one: two equal messages sent in a row
+ * (two photos, "ok" twice) each keep their bubble until their own row comes.
+ */
+export function addArrived(prev: Interaction[], row: Interaction): Interaction[] {
+  const bubble = prev.findIndex((m) => isBubble(m) && sameMessage(m, row))
+  const cleaned = bubble === -1 ? prev : [...prev.slice(0, bubble), ...prev.slice(bubble + 1)]
+  if (cleaned.some((m) => m.id === row.id)) return cleaned
+  return [...cleaned, row]
+}
+
+/**
+ * The thread after the composer reports a sent message. A stored row (an
+ * internal note) replaces the copy realtime brought, which lacks the author's
+ * name. A bubble is left out when its own row is already on screen: a row
+ * realtime delivered after the send started (`arrivedSinceSend`). An equal
+ * message sent earlier does not count, or the second of two photos would not
+ * show until its row came.
+ */
+export function addSent(
+  prev: Interaction[],
+  sent: Interaction,
+  arrivedSinceSend: Set<string>
+): Interaction[] {
+  if (prev.some((m) => m.id === sent.id)) {
+    return prev.map((m) => (m.id === sent.id ? sent : m))
+  }
+  if (
+    isBubble(sent) &&
+    prev.some((m) => !isBubble(m) && arrivedSinceSend.has(m.id) && sameMessage(m, sent))
+  ) {
+    return prev
+  }
+  return [...prev, sent]
 }
 
 /**
@@ -67,7 +108,7 @@ export function mergeThread(
     .sort((a, b) => time(a.occurred_at) - time(b.occurred_at))
   const pending = prev.filter(
     (m) =>
-      m.id.startsWith("temp-") &&
+      isBubble(m) &&
       !rows.some((r) => sameMessage(r, m)) &&
       !arrived.some((r) => sameMessage(r, m))
   )
