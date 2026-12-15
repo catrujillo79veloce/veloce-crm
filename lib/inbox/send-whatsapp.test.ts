@@ -96,6 +96,15 @@ test("open on the 305 (via the other copy): sent by the 305, saved, both copies 
   }
 })
 
+test("a message sent by the 305 keeps Telnyx's id, to learn later if it never arrived", async () => {
+  const { deps, outbound } = harness([fromCustomer(COPY_A.id, 1, "telnyx")])
+  deps.sendText = async () => ({ ok: true, messageId: "tx-inbox-1" })
+
+  await sendInboxWhatsApp(deps, { contact: COPY_A, teamMemberId: "team-1", text: "Hola" })
+
+  assert.deepEqual(outbound()[0].channel_metadata.telnyx_ids, ["tx-inbox-1"])
+})
+
 test("a voice note goes out on the old number when that is the customer's", async () => {
   const { deps, media, outbound } = harness([fromCustomer(COPY_A.id, 3)])
 

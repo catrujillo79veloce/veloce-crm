@@ -25,6 +25,18 @@ test("Telnyx key, balance and profile errors alert", () => {
   assert.match(sendFailureAlert("40310", "telnyx")!.hint, /celular/)
 })
 
+test("Meta restricting the 305 for spam is the channel; its per-customer cap is one customer", () => {
+  const restricted = sendFailureAlert("40047", "telnyx")!
+  assert.match(restricted.kind, /restringido por spam/)
+  assert.ok(!restricted.perCustomer)
+  assert.equal(sendFailureAlert("40048", "telnyx")?.perCustomer, true)
+  assert.equal(sendFailureAlert("40310", "telnyx")?.perCustomer, true)
+  // Telnyx's own spam filter and WhatsApp's catch-all concern one message:
+  // handled per customer by lib/whatsapp/delivery-failure.ts.
+  assert.equal(sendFailureAlert("40015", "telnyx"), null)
+  assert.equal(sendFailureAlert("40008", "telnyx"), null)
+})
+
 test("codes are read per transport, never across", () => {
   // 200 is a Meta permissions error; for Telnyx it means nothing.
   assert.equal(sendFailureAlert(200, "telnyx"), null)

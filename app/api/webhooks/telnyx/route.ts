@@ -12,8 +12,7 @@ import {
   storeTelnyxCapture,
   storeWabaCapture,
 } from "@/lib/integrations/telnyx-capture"
-import { sendFailureAlert } from "@/lib/integrations/send-failures"
-import { alertAdminSystemFailure } from "@/lib/ai/notify-admin"
+import { recordDeliveryFailure } from "@/lib/whatsapp/delivery-failure"
 
 // ---------------------------------------------------------------------------
 // POST /api/webhooks/telnyx
@@ -101,15 +100,14 @@ async function handle(body: any): Promise<void> {
         event.telnyxId,
         event.status || "-",
         event.code || "-",
-        event.title || "-"
+        event.title || "-",
+        event.detail && event.detail !== event.title ? event.detail : "-",
+        event.meta !== undefined ? JSON.stringify(event.meta).slice(0, 500) : "-"
       )
-      const failure = sendFailureAlert(event.code, "telnyx")
-      if (failure) {
-        await alertAdminSystemFailure(
-          failure.kind,
-          `Telnyx no entregó un mensaje${event.recipient ? ` para ${event.recipient}` : ""} (${event.code}: ${event.title}). ${failure.hint}`
-        )
-      }
+      // Marked on the message, resent once if temporary, a person told
+      // otherwise: lib/whatsapp/delivery-failure.ts.
+      const outcome = await recordDeliveryFailure(createAdminClient(), event)
+      console.log("[Telnyx] Undelivered message handled:", outcome)
       return
     }
 

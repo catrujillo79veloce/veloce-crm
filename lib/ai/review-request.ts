@@ -14,6 +14,7 @@ import {
   resolveWhatsAppRoute,
   type WhatsAppRoute,
 } from "@/lib/whatsapp/customer-route"
+import { telnyxSendMetadata } from "@/lib/whatsapp/delivery-status"
 
 type AdminClient = ReturnType<typeof createAdminClient>
 
@@ -128,6 +129,8 @@ export async function sendReviewRequest({
         review_request: true,
         source_type: sourceType,
         provider: route.provider,
+        // So a later "not delivered" from Telnyx marks this message.
+        ...telnyxSendMetadata(route.provider, sent),
       },
       occurred_at: new Date().toISOString(),
     })

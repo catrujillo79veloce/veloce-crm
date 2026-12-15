@@ -151,6 +151,25 @@ test("different customers each get theirs, each from their own number", async ()
   )
 })
 
+test("a follow-up by the 305 keeps Telnyx's id and the message it follows up on", async () => {
+  const { db, deps, followups } = harness(
+    [contact("shop", "+573001110005")],
+    [
+      { ...fromCustomer("shop", 12, "telnyx"), channel_message_id: "wamid.shop-1" },
+      fromBot("shop", 11.9, "telnyx"),
+    ]
+  )
+  deps.sendWhatsApp = async () => ({ ok: true, messageId: "tx-followup-1" })
+
+  await runAutoFollowups(db.client, NOW, deps)
+
+  const meta = followups()[0].channel_metadata
+  assert.deepEqual(meta.telnyx_ids, ["tx-followup-1"])
+  // If WhatsApp does not deliver it, it is resent only while this is still
+  // the customer's newest message.
+  assert.equal(meta.answering, "wamid.shop-1")
+})
+
 test("a follow-up saved on one copy counts for the other (7-day cooldown)", async () => {
   // Three days ago the customer got a follow-up on copy B. Now they wrote on
   // copy A, the bot answered, and they went quiet again.

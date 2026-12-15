@@ -24,6 +24,7 @@ import MessageComposer from "./MessageComposer"
 import MessageMedia from "./MessageMedia"
 import ContactTagsBar from "./ContactTagsBar"
 import { assignConversation } from "@/app/actions/conversations"
+import { deliveryStatusLabel } from "@/lib/whatsapp/delivery-status"
 import type { MentionablePerson } from "./MentionPicker"
 import type {
   Contact,
@@ -499,6 +500,9 @@ export default function ConversationThread({
 
             const isOutbound = msg.direction === "outbound"
             const referral = !isOutbound ? getReferral(msg) : null
+            const delivery = isOutbound
+              ? deliveryStatusLabel(msg.channel_metadata)
+              : null
 
             return (
               <div
@@ -587,6 +591,18 @@ export default function ConversationThread({
                   >
                     {formatDateTime(msg.occurred_at)}
                   </p>
+
+                  {/* WhatsApp (Telnyx) reported it never reached the customer */}
+                  {delivery && (
+                    <p
+                      className={cn(
+                        "text-[11px] mt-0.5 font-medium",
+                        delivery.tone === "failed" ? "text-red-600" : "text-gray-500"
+                      )}
+                    >
+                      {delivery.text}
+                    </p>
+                  )}
                 </div>
               </div>
             )

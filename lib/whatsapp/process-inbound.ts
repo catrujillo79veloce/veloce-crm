@@ -12,7 +12,9 @@ import {
   sendWhatsAppMessage,
   sendWhatsAppMedia,
   type ParsedWhatsAppMessage,
+  type SendResult,
 } from "@/lib/integrations/whatsapp"
+import { telnyxSendMetadata } from "@/lib/whatsapp/delivery-status"
 import { extractPhotoRequest, findProductPhoto } from "@/lib/ai/product-photo"
 import { applyBookingRequest } from "@/lib/ai/agenda"
 import {
@@ -486,8 +488,9 @@ export async function processWhatsAppMessages(
       if (sent.ok) {
         // A failed photo is not a failed reply: the text already went out.
         let photoUrl: string | null = null
+        let photoSent: SendResult | null = null
         if (photo) {
-          const photoSent = await sendWhatsAppMedia(
+          photoSent = await sendWhatsAppMedia(
             normalizedPhone,
             "image",
             photo.imageUrl,
@@ -515,7 +518,14 @@ export async function processWhatsAppMessages(
             media_type: photoUrl ? "image" : null,
             channel_metadata: {
               ai_generated: true,
+              // The customer's message this answers. If WhatsApp does not
+              // deliver the reply, it is resent only while this is still
+              // their newest message (lib/whatsapp/delivery-failure.ts).
+              answering: msg.messageId,
               ...(photoUrl ? { product_photo: photo?.name } : {}),
+              // Telnyx's ids, to find this row when Telnyx reports later
+              // that the text or the photo never arrived.
+              ...telnyxSendMetadata(via.provider, sent, photoSent),
             },
             occurred_at: new Date().toISOString(),
           },
@@ -534,7 +544,8 @@ export async function processWhatsAppMessages(
         if (failure) {
           await alertAdminSystemFailure(
             failure.kind,
-            `No se pudo enviar la respuesta del bot a ${contactName} (${crmContactUrl(contactId)}): ${sent.error}. ${failure.hint}`
+            `No se pudo enviar la respuesta del bot a ${contactName} (${crmContactUrl(contactId)}): ${sent.error}. ${failure.hint}`,
+            failure.perCustomer ? { subject: contactId } : {}
           )
         }
       }

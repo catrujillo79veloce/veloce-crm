@@ -29,6 +29,7 @@ import {
   samePhoneContactIds,
   type WhatsAppRoute,
 } from "@/lib/whatsapp/customer-route"
+import { telnyxSendMetadata } from "@/lib/whatsapp/delivery-status"
 import { isWhatsAppUserId } from "@/lib/utils"
 
 type AdminClient = ReturnType<typeof createAdminClient>
@@ -344,6 +345,11 @@ export async function handleAdminReply(params: {
   // Claim the message BEFORE sending. Meta retries webhooks, and the unique
   // index on channel_message_id makes the second attempt fail right here
   // instead of sending the customer the same answer twice.
+  const claimMetadata = {
+    human_reply: true,
+    via: "admin_whatsapp_reply",
+    ...(route ? { provider: route.provider } : {}),
+  }
   const { data: claimed, error: claimError } = await supabase
     .from("crm_interactions")
     .insert({
@@ -352,11 +358,7 @@ export async function handleAdminReply(params: {
       direction: "outbound",
       body,
       channel_message_id: `admin-reply:${messageId}`,
-      channel_metadata: {
-        human_reply: true,
-        via: "admin_whatsapp_reply",
-        ...(route ? { provider: route.provider } : {}),
-      },
+      channel_metadata: claimMetadata,
       occurred_at: new Date().toISOString(),
     })
     .select("id")
@@ -388,6 +390,17 @@ export async function handleAdminReply(params: {
       `⚠️ No se pudo enviar a ${name}: ${sent.error ?? "error desconocido"}`
     )
     return true
+  }
+
+  // Telnyx's id on the row, so a later "not delivered" from the 305 marks it
+  // and tells the operator (lib/whatsapp/delivery-failure.ts).
+  const sentIds = route ? telnyxSendMetadata(route.provider, sent) : {}
+  if ("telnyx_ids" in sentIds) {
+    const { error: idError } = await supabase
+      .from("crm_interactions")
+      .update({ channel_metadata: { ...claimMetadata, ...sentIds } })
+      .eq("id", claimed.id)
+    if (idError) console.error("[AdminReply] Could not store Telnyx's id:", idError)
   }
 
   // A person is answering now: pause the bot on every copy of the customer,

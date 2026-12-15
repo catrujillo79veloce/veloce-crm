@@ -44,6 +44,7 @@ import {
   samePhoneGroups,
   type RouteContact,
 } from "@/lib/whatsapp/customer-route"
+import { telnyxSendMetadata } from "@/lib/whatsapp/delivery-status"
 
 type AdminClient = ReturnType<typeof createAdminClient>
 
@@ -289,6 +290,7 @@ export async function runAutoFollowups(
       direction: string
       body: string | null
       contact_id: string
+      channel_message_id?: string | null
     })[]
     const decision = decideFollowup(rows, now)
     if (!decision.send) return skip(decision.reason)
@@ -361,6 +363,10 @@ export async function runAutoFollowups(
 
     // The saved row is what stops the next run from writing to this customer
     // again, so a failed save is retried once and logged loudly.
+    // `answering` (their last message) and Telnyx's id: if the 305 reports
+    // later that it was not delivered, it is resent only while that is still
+    // the customer's newest message (lib/whatsapp/delivery-failure.ts).
+    const answering = rows.find((r) => r.direction === "inbound")?.channel_message_id
     const row = {
       contact_id: contactId,
       type,
@@ -370,6 +376,8 @@ export async function runAutoFollowups(
         ai_generated: true,
         followup: true,
         ...(route ? { provider: route.provider } : {}),
+        ...(route && answering ? { answering } : {}),
+        ...(route ? telnyxSendMetadata(route.provider, sent) : {}),
       },
       occurred_at: new Date().toISOString(),
     }

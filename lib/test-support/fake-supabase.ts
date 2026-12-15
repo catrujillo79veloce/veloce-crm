@@ -2,8 +2,9 @@
 // In-memory stand-in for the Supabase client, for tests only.
 //
 // Covers the query-builder calls the bot's reply path uses (select / insert /
-// update with eq, neq, in, is, like, ilike, not, gte, lte, gt, lt, or, order,
-// limit, single, maybeSingle), so a test can run the real functions against a small
+// update with eq, neq, in, is, like, ilike, not, gte, lte, gt, lt, contains
+// (jsonb @>), or, order, limit, single, maybeSingle), so a test can run the
+// real functions against a small
 // table set and then look at what they wrote. Not a database: no joins, no
 // RPC, and `or` understands only flat "col.op.value" lists.
 //
@@ -120,8 +121,26 @@ function likePattern(pattern: string, ignoreCase: boolean): RegExp {
   return new RegExp(`^${body}$`, ignoreCase ? "is" : "s")
 }
 
+/** jsonb `a @> b`: every key and array element of b is found in a. */
+function containsJson(a: unknown, b: unknown): boolean {
+  if (Array.isArray(b)) {
+    return Array.isArray(a) && b.every((x) => a.some((y) => containsJson(y, x)))
+  }
+  if (b && typeof b === "object") {
+    return (
+      !!a &&
+      typeof a === "object" &&
+      !Array.isArray(a) &&
+      Object.entries(b).every(([k, v]) => containsJson((a as Row)[k], v))
+    )
+  }
+  return a === b
+}
+
 function test(op: string, a: unknown, b: unknown): boolean {
   switch (op) {
+    case "cs":
+      return containsJson(a, b)
     case "eq":
       return equal(a, b)
     case "neq":
@@ -209,6 +228,9 @@ class FakeQuery implements PromiseLike<Result> {
   }
   lte(column: string, value: unknown) {
     return this.where(column, "lte", value)
+  }
+  contains(column: string, value: unknown) {
+    return this.where(column, "cs", value)
   }
   not(column: string, op: string, value: unknown) {
     return this.where(column, op, value, true)

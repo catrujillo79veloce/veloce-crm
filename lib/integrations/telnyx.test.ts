@@ -310,7 +310,38 @@ test("a message Telnyx accepted but could not deliver is reported", () => {
     status: "delivery_failed",
     code: "20100",
     title: "Insufficient Funds",
+    detail: "",
   })
+})
+
+test("a failure keeps Telnyx's detail and its meta (Meta's error behind a 40008)", () => {
+  // Shape of meta made up: Telnyx documents that it carries Meta's error,
+  // not how. Whatever comes is kept as is.
+  const metaError = { whatsapp_error_code: 131000, whatsapp_error_title: "Something went wrong" }
+  const event = parseTelnyxWebhook({
+    data: {
+      event_type: "message.finalized",
+      payload: {
+        id: "tx-out-3",
+        type: "WHATSAPP",
+        direction: "outbound",
+        to: [{ phone_number: "+573001112233", status: "delivery_failed" }],
+        errors: [
+          {
+            code: "40008",
+            title: "Undeliverable",
+            detail: "The message could not be delivered by WhatsApp.",
+            meta: metaError,
+          },
+        ],
+      },
+    },
+  })
+  assert.equal(event.kind, "send_failed")
+  if (event.kind !== "send_failed") return
+  assert.equal(event.title, "Undeliverable")
+  assert.equal(event.detail, "The message could not be delivered by WhatsApp.")
+  assert.deepEqual(event.meta, metaError)
 })
 
 test("a delivered message is not a failure", () => {

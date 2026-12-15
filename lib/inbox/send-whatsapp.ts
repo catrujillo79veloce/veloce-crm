@@ -16,6 +16,7 @@ import {
 } from "@/lib/integrations/whatsapp"
 import type { createAdminClient } from "@/lib/supabase/admin"
 import { routeForContactIds, samePhoneContactIds } from "@/lib/whatsapp/customer-route"
+import { telnyxSendMetadata } from "@/lib/whatsapp/delivery-status"
 
 type AdminClient = ReturnType<typeof createAdminClient>
 
@@ -105,6 +106,8 @@ export async function sendInboxWhatsApp(
       phone: contact.whatsapp_phone,
       sent_by: teamMemberId,
       provider: route.provider,
+      // So a later "not delivered" from Telnyx marks this message.
+      ...telnyxSendMetadata(route.provider, result),
     },
     occurred_at: new Date().toISOString(),
   })

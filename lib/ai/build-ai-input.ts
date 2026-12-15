@@ -10,6 +10,8 @@
 // attachment we couldn't transcribe or caption).
 // ---------------------------------------------------------------------------
 
+import { deliveryFailureOf } from "@/lib/whatsapp/delivery-status"
+
 export interface BuildAIInputParams {
   text?: string | null
   caption?: string | null
@@ -119,6 +121,16 @@ export interface HistoryRow {
 export const APP_AUTOMATIC_MESSAGE_LABEL =
   "[Mensaje automatico de la app WhatsApp Business: le llego al cliente apenas escribio. No lo escribiste tu y el cliente ya lo leyo: no repitas lo que dice]"
 
+/**
+ * How a message WhatsApp did not deliver reaches the bot (and the follow-up
+ * writer). Without it they took for read what the customer never got, and
+ * answered as if the price or the photo had already been given.
+ */
+export const NOT_DELIVERED_LABEL =
+  "[Este mensaje NO le llego al cliente: WhatsApp no lo entrego, asi que el cliente no lo ha leido]"
+export const PHOTO_NOT_DELIVERED_LABEL =
+  "[La foto del producto que enviaste con este mensaje NO le llego al cliente]"
+
 function isAppAutomaticMessage(row: HistoryRow): boolean {
   return (
     !!row.channel_metadata &&
@@ -166,7 +178,16 @@ export function toConversationHistory(
             : "[Un asesor de Veloce le envio una nota de voz al cliente; no conoces su contenido. Si el cliente se refiere a ella y no puedes responder con certeza, usa [ASESOR: ...]]"
           : null
       const content = [row.body, spoken].filter(Boolean).join("\n")
-      if (content) history.push({ role: "assistant", content })
+      if (!content) continue
+      const failure = deliveryFailureOf(row.channel_metadata)
+      history.push({
+        role: "assistant",
+        content: !failure
+          ? content
+          : failure.part === "photo"
+            ? `${content}\n${PHOTO_NOT_DELIVERED_LABEL}`
+            : `${NOT_DELIVERED_LABEL}: ${content}`,
+      })
       continue
     }
 

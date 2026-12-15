@@ -179,6 +179,58 @@ test("the WhatsApp Business app's greeting is not presented as the bot's own wor
   assert.ok(history[0].content.endsWith(greeting))
 })
 
+test("a reply WhatsApp did not deliver is not taken for read", () => {
+  const reply = "La Oiz H30 está en $12.900.000. ¿Cuánto mides?"
+  const history = toConversationHistory([
+    { direction: "inbound", body: "Precio", channel_message_id: "wamid.2" },
+    {
+      direction: "outbound",
+      body: reply,
+      channel_metadata: {
+        ai_generated: true,
+        telnyx_ids: ["tx-1"],
+        delivery_failed: { code: "40015", title: "Blocked as spam - internal", part: "message" },
+      },
+    },
+    { direction: "inbound", body: "Valor", channel_message_id: "wamid.1" },
+  ])
+  assert.equal(history[1].role, "assistant")
+  assert.match(history[1].content, /^\[Este mensaje NO le llego al cliente.*no lo ha leido\]/)
+  assert.ok(history[1].content.endsWith(reply), "the bot still knows what it tried to say")
+})
+
+test("only the photo failed: the text stays read, the photo is marked", () => {
+  const history = toConversationHistory([
+    {
+      direction: "outbound",
+      body: "Te mando una foto 👇",
+      channel_metadata: {
+        ai_generated: true,
+        product_photo: "Oiz H30",
+        delivery_failed: { code: "40008", part: "photo" },
+      },
+    },
+  ])
+  assert.ok(history[0].content.startsWith("Te mando una foto 👇"))
+  assert.match(history[0].content, /La foto del producto .* NO le llego al cliente/)
+})
+
+test("a reply resent after a failure, or never failed, carries no mark", () => {
+  // Newest first, as queried.
+  const history = toConversationHistory([
+    { direction: "outbound", body: "¿Algo más?", channel_metadata: { ai_generated: true } },
+    {
+      direction: "outbound",
+      body: "Hola, claro",
+      channel_metadata: { ai_generated: true, delivery_resent: { code: "40008", part: "message" } },
+    },
+  ])
+  assert.deepEqual(
+    history.map((h) => h.content),
+    ["Hola, claro", "¿Algo más?"]
+  )
+})
+
 test("what a person typed on the shop phone stays as it was", () => {
   const history = toConversationHistory([
     {

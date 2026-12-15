@@ -301,6 +301,13 @@ export type TelnyxEvent =
       status: string
       code: string
       title: string
+      /** Telnyx's longer explanation ("" when it sends none). */
+      detail: string
+      /**
+       * errors[0].meta, as sent. For 40008 (WhatsApp's catch-all) Telnyx
+       * puts Meta's own error here: the real reason the message failed.
+       */
+      meta?: unknown
     }
   | { kind: "ignored"; reason: string }
 
@@ -504,6 +511,10 @@ export function parseTelnyxWebhook(webhook: Json): TelnyxEvent {
       status: recipientStatus,
       code: String(firstError?.code ?? ""),
       title: String(firstError?.title ?? firstError?.detail ?? ""),
+      // Kept apart from the title: it used to be dropped whenever a title
+      // came along, and with it Meta's error behind a 40008.
+      detail: String(firstError?.detail ?? ""),
+      ...(firstError?.meta != null ? { meta: firstError.meta } : {}),
     }
   }
 

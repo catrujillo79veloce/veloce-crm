@@ -16,6 +16,7 @@ import {
   resolveWhatsAppRoutes,
   type WhatsAppRoute,
 } from "@/lib/whatsapp/customer-route"
+import { telnyxSendMetadata } from "@/lib/whatsapp/delivery-status"
 
 // ---------------------------------------------------------------------------
 // POST /api/campaigns/[id]/send
@@ -131,6 +132,8 @@ export async function POST(
           campaign_id: id,
           marketing: true,
           provider,
+          // So a later "not delivered" from Telnyx marks this message.
+          ...telnyxSendMetadata(provider, result),
         },
         occurred_at: new Date().toISOString(),
       })

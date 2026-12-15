@@ -47,7 +47,7 @@ function harness(lastCustomerMessage: Row) {
       operatorPhone: OPERATOR,
       sendWhatsApp: async (to, text, options) => {
         sends.push({ to, text, provider: options?.provider })
-        return { ok: true }
+        return { ok: true, messageId: `tx-${sends.length}` }
       },
     })
   const saved = () => db.table("crm_interactions").filter((r) => r.direction === "outbound")
@@ -92,6 +92,9 @@ test("window open on the 305: forwarded by the 305, bot paused on both copies, o
   assert.match(sends[1].text, /Enviado a Ana/)
   assert.equal(saved().length, 1)
   assert.equal(saved()[0].channel_metadata.provider, "telnyx")
+  // Telnyx's id of the forwarded reply, to learn later if it never arrived.
+  assert.deepEqual(saved()[0].channel_metadata.telnyx_ids, ["tx-1"])
+  assert.equal(saved()[0].channel_metadata.via, "admin_whatsapp_reply")
   // Paused for 30 minutes (with a time), on both copies.
   assert.deepEqual(botOn(), [
     ["c1", false, true],

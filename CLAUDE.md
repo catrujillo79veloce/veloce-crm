@@ -141,9 +141,26 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
   7b3ea9d (commit que trajo `contact-address.ts`), esa versión no encuentra los
   contactos "CO." y crea copias.
 - Fallas de Telnyx avisan (`lib/integrations/send-failures.ts`: llave, saldo,
-  perfil, destino rechazado…, con el cliente y su enlace) y `/api/health` revisa
-  llave, saldo y perfil de Telnyx. El envío por Telnyx corta a los 15 s (como
-  Meta). El freno de avisos es en memoria, 10 min por tipo.
+  perfil, destino rechazado, 305 restringido por spam de Meta (40047)…, con el
+  cliente y su enlace) y `/api/health` revisa llave, saldo y perfil de Telnyx.
+  El envío por Telnyx corta a los 15 s (como Meta). El freno de avisos es en
+  memoria, 10 min por tipo (por tipo y cliente en los que son de un cliente).
+- **Mensajes que Telnyx acepta y después no entrega** (`message.finalized` con
+  error; el 14-dic, 40015 = filtro de spam PROPIO de Telnyx, y 40008 = falla
+  de WhatsApp, a dos clientes nuevos de anuncio). Cada envío por Telnyx guarda
+  su id en `channel_metadata.telnyx_ids` (no en `channel_message_id`, que es
+  único y deduplica entrantes); las respuestas del bot y los seguimientos
+  guardan además `answering` (el mensaje del cliente que contestan).
+  `lib/whatsapp/delivery-failure.ts` busca la fila (última hora; 3 reintentos
+  cada 3 s porque el aviso puede llegar antes de que se guarde), escribe
+  `channel_metadata.delivery_failed` (la bandeja lo muestra en rojo y el bot lo
+  lee como "NO le llegó al cliente"), reenvía UNA vez a los ~20 s los
+  temporales (40005, 40006, 40008, 40014) de mensajes del bot si el cliente no
+  volvió a escribir, nadie contestó y la ventana sigue abierta, y en lo demás
+  avisa por cliente (push + WhatsApp). El 40015 nunca se reenvía; si se repite,
+  pedirle a soporte de Telnyx que revise su filtro para el perfil.
+  Vigilar: `select channel_metadata->'delivery_failed'->>'code', count(*) from
+  crm_interactions where channel_metadata ? 'delivery_failed' group by 1`.
 - TEMPORAL: `lib/integrations/telnyx-capture.ts` guarda solo los campos de
   identidad de algunos eventos (en `channel_metadata.telnyx_capture` y en
   `crm_app_settings.debug_telnyx_whatsapp_messages`) para arreglar los clientes
@@ -187,9 +204,10 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
    crm_push_subscriptions`); confirmar que los clientes de los anuncios de reels entran
    por el 305; verificar con tráfico la respuesta deslizando a un aviso bajo
    Telnyx. Menores, vistos en la revisión del 13-dic: los avisos de fallos de
-   Telnyx no tienen techo durante una caída larga y agrupan por tipo, no por
-   cliente; no se sabe qué forma trae el aviso asíncrono de no entregado
-   (`message.finalized`); un envío que Telnyx entrega pero responde después de
+   Telnyx no tienen techo durante una caída larga; no se ha visto aún qué trae
+   `errors[0].meta` en un 40008 (el error de Meta; se guarda tal cual en
+   `delivery_failed.meta`); la bandeja muestra el "No entregado" al refrescar
+   (≤30 s), no al instante; un envío que Telnyx entrega pero responde después de
    15 s queda como fallido; si la tienda escribe
    primero un texto largo y el cliente contesta en menos de ~7 s, la pausa
    llega ~27 s tarde y el bot puede contestar encima.
@@ -204,8 +222,9 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
 3. **Estabilidad, parte delicada:** guardar el mensaje entrante antes de
    transcribir/analizar y responder 500 si no se guardó; evitar citas dobles en la agenda (hoy se revisa y
    luego se inserta); pasar el bucket `crm-media` a privado con URLs firmadas;
-   registrar el estado de entrega de los mensajes salientes (hoy no se guarda el
-   id ni los fallos asíncronos de Meta).
+   registrar el estado de entrega de los mensajes salientes por el número viejo
+   (Meta: no se guarda el id ni los fallos asíncronos; los de Telnyx sí, ver
+   arriba).
 4. **Velocidad, lo que falta:** doble verificación de sesión en `middleware.ts` y
    `app/(crm)/layout.tsx`; imágenes sin optimizar; listas de leads sin límite.
 5. **Next.js:** 14.2.35 es el último 14 y sigue con avisos de seguridad; pasar a

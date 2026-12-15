@@ -19,6 +19,12 @@ export interface SendFailureAlert {
   kind: string
   /** What to do about it, in plain Spanish. */
   hint: string
+  /**
+   * The problem concerns one customer, not the channel: the alert must name
+   * that customer and be debounced per customer, or one customer's alert
+   * hides the next one's for ten minutes.
+   */
+  perCustomer?: boolean
 }
 
 const META_CHANNEL_BROKEN: SendFailureAlert = {
@@ -73,6 +79,17 @@ telnyx(["40333"], {
 telnyx(["40310"], {
   kind: "WhatsApp 305: destino rechazado",
   hint: "Telnyx rechazó el destinatario (40310): el CRM no tiene un número o identificador válido para ese cliente. Contéstale desde el celular.",
+  perCustomer: true,
+})
+// Meta itself (not Telnyx) acting on the 305 for spam or quality.
+telnyx(["40047"], {
+  kind: "WhatsApp 305 restringido por spam (Meta)",
+  hint: "Meta restringió el 305 por reportes de spam o baja calidad, y los mensajes del CRM no le llegan a los clientes. Revisa la calidad y las restricciones del número en WhatsApp Manager (Números de teléfono → el 305).",
+})
+telnyx(["40048"], {
+  kind: "WhatsApp 305: tope de mensajes de Meta",
+  hint: "Meta no entregó el mensaje por su tope de mensajes por cliente (40048). No lo reenvíes antes de 24 horas; si es urgente, escríbele desde el celular.",
+  perCustomer: true,
 })
 
 /**
