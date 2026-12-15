@@ -181,11 +181,14 @@ export default function InboxAlertsProvider({
   // Rows already announced, so a reconnect replaying an insert can't ping twice.
   const seenRef = useRef<Set<string>>(new Set())
 
-  const refresh = useCallback(() => {
-    getUnreadCount()
-      .then(setUnread)
-      .catch((e) => console.error("[InboxAlerts] unread refresh failed:", e))
-  }, [])
+  // Returns the promise: useLiveTable waits for it before the next refresh.
+  const refresh = useCallback(
+    () =>
+      getUnreadCount()
+        .then(setUnread)
+        .catch((e) => console.error("[InboxAlerts] unread refresh failed:", e)),
+    []
+  )
 
   const markRead = useCallback((contactId: string) => {
     setUnread((n) => Math.max(0, n - 1))
