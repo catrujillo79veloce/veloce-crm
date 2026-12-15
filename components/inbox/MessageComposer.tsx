@@ -150,6 +150,13 @@ export default function MessageComposer({
       name: [contact.first_name, contact.last_name].filter(Boolean).join(" ") || "el otro cliente",
     }
   }, [contact.id, contact.first_name, contact.last_name])
+  // The "wait for the upload" notice lasts as long as the upload. Cleared
+  // here, once the screen shows it ended, and not when the upload ends: an
+  // Enter pressed in that instant is handled by the handleSend drawn before,
+  // which still sees the upload and would put the notice back.
+  useEffect(() => {
+    if (!uploading) setError((e) => (e === WAIT_FOR_UPLOAD ? "" : e))
+  }, [uploading])
   const [recording, setRecording] = useState(false)
   const [recordSeconds, setRecordSeconds] = useState(0)
   const recorderRef = useRef<MediaRecorder | null>(null)
@@ -261,7 +268,6 @@ export default function MessageComposer({
           failedUpload("Error subiendo el archivo")
         } finally {
           setUploading(false)
-          setError((e) => (e === WAIT_FOR_UPLOAD ? "" : e))
         }
       }
       if (fileInputRef.current) fileInputRef.current.value = ""
@@ -308,7 +314,6 @@ export default function MessageComposer({
         failedUpload("Error subiendo la nota de voz")
       } finally {
         setUploading(false)
-        setError((e) => (e === WAIT_FOR_UPLOAD ? "" : e))
       }
     },
     [contact.id, uploadTarget, toast]
@@ -837,15 +842,18 @@ export default function MessageComposer({
           </button>
         ) : (
           <>
+            {/* Not while recording either: the voice note would replace the
+                file, or go out after it, and "uploading" would end with the
+                first of the two. */}
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              disabled={uploading || sending}
+              disabled={uploading || sending || recording}
               title="Adjuntar archivo o foto"
               className={cn(
                 "flex-shrink-0 w-9 h-9 rounded-lg flex items-center justify-center transition-colors border",
                 "bg-white border-gray-200 text-gray-500 hover:bg-gray-50 hover:text-veloce-600",
-                (uploading || sending) && "opacity-50 cursor-not-allowed"
+                (uploading || sending || recording) && "opacity-50 cursor-not-allowed"
               )}
             >
               <Paperclip className="w-4 h-4" />
