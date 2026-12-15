@@ -189,7 +189,7 @@ test("a reply WhatsApp did not deliver is not taken for read", () => {
       channel_metadata: {
         ai_generated: true,
         telnyx_ids: ["tx-1"],
-        delivery_failed: { code: "40015", title: "Blocked as spam - internal", part: "message" },
+        delivery: { "tx-1": { code: "40015", title: "Blocked as spam - internal", part: "message" } },
       },
     },
     { direction: "inbound", body: "Valor", channel_message_id: "wamid.1" },
@@ -207,12 +207,51 @@ test("only the photo failed: the text stays read, the photo is marked", () => {
       channel_metadata: {
         ai_generated: true,
         product_photo: "Oiz H30",
-        delivery_failed: { code: "40008", part: "photo" },
+        telnyx_photo_id: "tx-2",
+        delivery: { "tx-2": { code: "40008", part: "photo" } },
       },
     },
   ])
   assert.ok(history[0].content.startsWith("Te mando una foto 👇"))
   assert.match(history[0].content, /La foto del producto .* NO le llego al cliente/)
+})
+
+test("text and photo both failed (a short WhatsApp outage): both are marked", () => {
+  const history = toConversationHistory([
+    {
+      direction: "outbound",
+      body: "Está en $12.900.000. Te mando una foto 👇",
+      channel_metadata: {
+        ai_generated: true,
+        product_photo: "Oiz H30",
+        telnyx_ids: ["tx-1", "tx-2"],
+        telnyx_photo_id: "tx-2",
+        delivery: {
+          "tx-2": { code: "40008", part: "photo" },
+          "tx-1": { code: "40008", part: "message" },
+        },
+      },
+    },
+  ])
+  assert.match(history[0].content, /^\[Este mensaje NO le llego al cliente/)
+  assert.match(history[0].content, /\n\[La foto del producto .* NO le llego al cliente\]$/)
+})
+
+test("resent, and the resend failed too: still not taken for read", () => {
+  const history = toConversationHistory([
+    {
+      direction: "outbound",
+      body: "Hola, claro",
+      channel_metadata: {
+        ai_generated: true,
+        delivery: {
+          "tx-1": { code: "40008", part: "message", resent: { at: "t", telnyx_id: "tx-9" } },
+          "tx-9": { code: "40008", part: "message", resend_of: "tx-1" },
+        },
+      },
+    },
+  ])
+  assert.match(history[0].content, /^\[Este mensaje NO le llego al cliente/)
 })
 
 test("a reply resent after a failure, or never failed, carries no mark", () => {
@@ -222,7 +261,10 @@ test("a reply resent after a failure, or never failed, carries no mark", () => {
     {
       direction: "outbound",
       body: "Hola, claro",
-      channel_metadata: { ai_generated: true, delivery_resent: { code: "40008", part: "message" } },
+      channel_metadata: {
+        ai_generated: true,
+        delivery: { "tx-1": { code: "40008", part: "message", resent: { at: "t", telnyx_id: "tx-9" } } },
+      },
     },
   ])
   assert.deepEqual(

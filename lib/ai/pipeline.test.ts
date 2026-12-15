@@ -54,7 +54,7 @@ const leadOwners = (db: FakeSupabase) => db.table("crm_leads").map((l) => l.cont
 
 test("the sweep already knows the contact is hot: no tag lookups per contact", async () => {
   const db = world(1)
-  await syncContactPipeline(db.client, "c-0", { hot: true })
+  await syncContactPipeline(db.client, "c-0", { lastHotAt: day(0) })
   assert.deepEqual(
     db.queries.filter((t) => t === "crm_tags" || t === "crm_contact_tags"),
     []
@@ -95,11 +95,12 @@ test("at the deadline it stops, and the ones left out are the oldest", async () 
   assert.deepEqual(leadOwners(db), newest)
 })
 
-test("an open lead moves forward; a won lead is never touched", async () => {
+test("an open lead moves forward; a closed one is never touched", async () => {
   const db = world(2, {
     crm_leads: [
       { id: "l-0", contact_id: "c-0", status: "new", created_at: day(0) },
-      { id: "l-1", contact_id: "c-1", status: "won", created_at: day(0) },
+      // c-1 was tagged on day 1; the lead was closed after that.
+      { id: "l-1", contact_id: "c-1", status: "won", created_at: day(0), closed_at: day(5) },
     ],
     crm_interactions: [
       { contact_id: "c-0", direction: "outbound", occurred_at: day(1) },
@@ -108,7 +109,155 @@ test("an open lead moves forward; a won lead is never touched", async () => {
   const result = await runPipelineAutomation(db.client, { deadline: Date.now() + 60_000 })
   assert.equal(result.advanced, 1)
   assert.equal(db.table("crm_leads").find((l) => l.id === "l-0")?.status, "contacted")
-  // c-1's only lead is won, so a new open one is created for the new interest.
-  assert.equal(result.created, 1)
   assert.equal(db.table("crm_leads").find((l) => l.id === "l-1")?.status, "won")
+  // Nothing new since c-1's lead was closed: no lead is reopened for it.
+  assert.equal(result.created, 0)
+  assert.equal(db.table("crm_leads").length, 2)
+})
+
+test("a lead marked lost stays lost on the next runs", async () => {
+  const db = world(1, {
+    crm_leads: [
+      { id: "l-0", contact_id: "c-0", status: "lost", created_at: day(0), closed_at: day(3) },
+    ],
+    crm_interactions: [{ contact_id: "c-0", direction: "outbound", occurred_at: day(1) }],
+  })
+  for (let run = 0; run < 3; run++) {
+    const result = await runPipelineAutomation(db.client, { deadline: Date.now() + 60_000 })
+    assert.equal(result.created, 0)
+  }
+  assert.deepEqual(db.table("crm_leads").map((l) => l.id), ["l-0"])
+})
+
+test("after a closed lead, a new hot tag brings one new lead", async () => {
+  const db = world(1, {
+    crm_leads: [
+      { id: "l-0", contact_id: "c-0", status: "lost", created_at: day(-5), closed_at: day(-1) },
+    ],
+  })
+  // c-0's interes_compra tag is from day 0, after the close: back with intent.
+  const first = await runPipelineAutomation(db.client, { deadline: Date.now() + 60_000 })
+  assert.equal(first.created, 1)
+  const second = await runPipelineAutomation(db.client, { deadline: Date.now() + 60_000 })
+  assert.equal(second.created, 0)
+  const open = db.table("crm_leads").filter((l) => l.status !== "lost")
+  assert.equal(open.length, 1)
+  assert.equal(open[0].status, "new")
+})
+
+test("a completed reservation makes one won lead, not one per run", async () => {
+  const db = world(1, {
+    crm_reservations: [
+      {
+        contact_id: "c-0",
+        status: "completed",
+        total_price_cop: 5_000_000,
+        product_name: "Bici",
+        created_at: day(1),
+      },
+    ],
+  })
+  for (let run = 0; run < 3; run++) {
+    await runPipelineAutomation(db.client, { deadline: Date.now() + 60_000 })
+  }
+  const leads = db.table("crm_leads")
+  assert.equal(leads.length, 1)
+  assert.equal(leads[0].status, "won")
+})
+
+/** A completed reservation (a sale), completed on `completedDay`. */
+const sale = (completedDay: number, price = 5_000_000): Row => ({
+  contact_id: "c-0",
+  status: "completed",
+  total_price_cop: price,
+  product_name: "Bici vieja",
+  created_at: day(completedDay - 1),
+  completed_at: day(completedDay),
+})
+
+test("a past buyer's new reservation gets a negotiation lead", async () => {
+  // Bought on day 2 (lead won that day); reserved another bike on day 5.
+  const db = world(1, {
+    crm_leads: [{ id: "l-0", contact_id: "c-0", status: "won", created_at: day(0), closed_at: day(2) }],
+    crm_reservations: [
+      sale(2),
+      {
+        contact_id: "c-0",
+        status: "reserved",
+        total_price_cop: 3_000_000,
+        product_name: "Bici nueva",
+        created_at: day(5),
+      },
+    ],
+  })
+  const result = await runPipelineAutomation(db.client, { deadline: Date.now() + 60_000 })
+  assert.equal(result.created, 1)
+  const lead = db.table("crm_leads").find((l) => l.id !== "l-0")
+  assert.equal(lead?.status, "negotiation")
+  assert.equal(lead?.estimated_value, 3_000_000)
+  assert.match(lead?.title ?? "", /^Bici nueva/)
+})
+
+test("a purchase from before a lost lead makes no 'won' lead", async () => {
+  // Bought on day 1; a later lead was lost on day 4. Nothing since.
+  const db = world(1, {
+    crm_leads: [{ id: "l-0", contact_id: "c-0", status: "lost", created_at: day(2), closed_at: day(4) }],
+    crm_reservations: [sale(1)],
+  })
+  for (let run = 0; run < 2; run++) {
+    const result = await runPipelineAutomation(db.client, { deadline: Date.now() + 60_000 })
+    assert.equal(result.created, 0)
+  }
+  assert.deepEqual(db.table("crm_leads").map((l) => l.id), ["l-0"])
+})
+
+test("a past buyer's new lead is not marked won by the old purchase", async () => {
+  // Bought on day 2 (lead won); back with a new interest: open lead on day 6.
+  const db = world(1, {
+    crm_leads: [
+      { id: "l-0", contact_id: "c-0", status: "won", created_at: day(0), closed_at: day(2) },
+      { id: "l-1", contact_id: "c-0", status: "new", created_at: day(6) },
+    ],
+    crm_reservations: [sale(2)],
+    crm_interactions: [{ contact_id: "c-0", direction: "outbound", occurred_at: day(6) }],
+  })
+  await runPipelineAutomation(db.client, { deadline: Date.now() + 60_000 })
+  const lead = db.table("crm_leads").find((l) => l.id === "l-1")
+  assert.equal(lead?.status, "contacted")
+  assert.equal(lead?.closed_at, undefined)
+})
+
+test("a sale after a lost lead makes a won lead dated on the sale", async () => {
+  const db = world(1, {
+    crm_leads: [{ id: "l-0", contact_id: "c-0", status: "lost", created_at: day(1), closed_at: day(2) }],
+    crm_reservations: [sale(4)],
+  })
+  const result = await runPipelineAutomation(db.client, { deadline: Date.now() + 60_000 })
+  assert.equal(result.created, 1)
+  const won = db.table("crm_leads").find((l) => l.status === "won")
+  // Reports count won leads by closed_at: the sale's day, not the run's.
+  assert.equal(won?.closed_at, day(4))
+  // And the next run leaves it alone.
+  await runPipelineAutomation(db.client, { deadline: Date.now() + 60_000 })
+  assert.equal(db.table("crm_leads").length, 2)
+})
+
+test("a reservation made after a lost lead opens a new one (the event path)", async () => {
+  const db = world(1, {
+    crm_leads: [
+      { id: "l-0", contact_id: "c-0", status: "lost", created_at: day(1), closed_at: day(2) },
+    ],
+    crm_reservations: [
+      {
+        contact_id: "c-0",
+        status: "reserved",
+        total_price_cop: 3_000_000,
+        product_name: "Bici",
+        created_at: day(4),
+      },
+    ],
+  })
+  // Called for one contact when the reservation is created: tags looked up.
+  const result = await syncContactPipeline(db.client, "c-0")
+  assert.deepEqual(result, { action: "created", status: "negotiation" })
 })

@@ -10,7 +10,13 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { hotContactIds, sweepUntil, SWEEP_CONCURRENCY } from "@/lib/ai/hot-contacts"
+import {
+  hotContactIds,
+  hotContacts,
+  lastHotTagAt,
+  sweepUntil,
+  SWEEP_CONCURRENCY,
+} from "@/lib/ai/hot-contacts"
 import { FakeSupabase, type Row } from "@/lib/test-support/fake-supabase"
 
 const TAGS: Row[] = [
@@ -37,6 +43,16 @@ test("hot contacts come once each, the most recently tagged first", async () => 
     ],
   })
   assert.deepEqual(await hotContactIds(db.client), ["again", "new", "mid", "old"])
+  // Each with the time of its newest hot tag (what the pipeline compares
+  // with a closed lead), read in the same pass.
+  assert.deepEqual(await hotContacts(db.client), [
+    { id: "again", lastHotAt: day(40) },
+    { id: "new", lastHotAt: day(30) },
+    { id: "mid", lastHotAt: day(10) },
+    { id: "old", lastHotAt: day(1) },
+  ])
+  assert.equal(await lastHotTagAt(db.client, "again"), day(40))
+  assert.equal(await lastHotTagAt(db.client, "cold"), null)
 })
 
 test("past PostgREST's 1,000-row limit the list is still complete", async () => {

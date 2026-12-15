@@ -18,12 +18,19 @@ import { runPipelineAutomation } from "@/lib/ai/pipeline"
 // taking contacts at their deadline; the result is logged as one line.
 // ---------------------------------------------------------------------------
 
-// Hobby with Fluid compute allows up to 300 s. The deadlines below leave the
-// digest a full minute; a normal run takes well under one.
-export const maxDuration = 300
+// 60 s works on Hobby with or without Fluid compute (300 s only with it, and
+// it is not confirmed on this project). With 6 contacts at a time the ~350
+// hot contacts take an estimated ~12 s in step 0 and ~25 s in step 1; if a
+// step runs out of time, what it leaves out is the oldest-tagged (see the
+// `cut` field in the log). Change only this number: the deadlines follow it.
+export const maxDuration = 60
 
-const PIPELINE_DEADLINE_MS = 120_000
-const FOLLOWUPS_DEADLINE_MS = 240_000
+const LIMIT_MS = maxDuration * 1000
+// Step 0 starts no contact after 40% of the limit, step 1 none after two
+// thirds; the last third is the digest's (its WhatsApp send alone may take
+// up to 15 s).
+const PIPELINE_DEADLINE_MS = Math.round(LIMIT_MS * 0.4)
+const FOLLOWUPS_DEADLINE_MS = Math.round((LIMIT_MS * 2) / 3)
 
 
 export async function GET(request: NextRequest) {

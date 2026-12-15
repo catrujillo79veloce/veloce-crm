@@ -58,17 +58,39 @@ Otras piezas:
   la respuesta le llega al cliente (`crm_admin_alerts`).
 - `auto-followup.ts`: seguimiento automático 9 AM y ~6 PM (crons en
   `vercel.json`). Solo si el bot escribió de último y el cliente lleva 8–23 h en
-  silencio; nunca si una persona escribió de último. Interruptor:
+  silencio; nunca si una persona escribió de último ni si alguna copia del
+  contacto está en `do_not_contact`. Interruptor:
   `crm_app_settings.followup_messages_enabled`.
-- `/api/cron/followups` (~8 AM, sin IA, no escribe a clientes): crea/avanza el
-  lead de cada contacto "caliente" (`pipeline.ts`), crea tareas "Seguir cliente
-  interesado" (`followups.ts`, máximo 15 por corrida) y manda el resumen al
-  operador. De septiembre al 14-dic se cortaba a los 60 s en el primer paso y
-  las tareas y el resumen nunca corrieron. Ahora (`hot-contacts.ts`) va de los
-  etiquetados más recientes a los más viejos, 6 a la vez, cada paso con su
-  límite de tiempo (función de 300 s); el resultado queda en el log
-  `[CronFollowups]`. Interruptores: `followup_auto_create`,
-  `followup_digest_enabled`.
+- `/api/cron/followups` (~8 AM, sin IA, no escribe a clientes), tres pasos:
+  1) crea/avanza el lead de cada contacto "caliente" (`pipeline.ts`). Solo
+  cuenta lo posterior al último lead cerrado (ganado/perdido): con todos
+  cerrados, crea uno nuevo solo por otra etiqueta caliente o una reserva
+  posterior al cierre, y una compra vieja no marca 'won' un lead nuevo ni
+  tapa una reserva nueva. Un lead 'won' queda con la fecha de la venta
+  (`completed_at` de la reserva). Una etiqueta se pone una sola vez: si el
+  cliente vuelve con el mismo interés, el lead perdido no se reabre solo.
+  2) crea tareas "Seguir cliente interesado" (`followups.ts`, máximo 15 por
+  corrida, asignadas al admin activo: `assigned_to` y `created_by` son
+  obligatorios; sin miembro activo no crea ninguna y lo dice en el log; si la
+  base rechaza una inserción por algo que se repetiría, corta en vez de fallar
+  con cada contacto). Una por silencio, contado desde el último mensaje DEL
+  CLIENTE (un mensaje de la tienda o una campaña no abre otro): si alguien
+  cancela o completa la tarea, no vuelve hasta que el cliente escriba otra
+  vez; nada para contactos
+  `do_not_contact` o `merged`, ni con todos sus leads cerrados. 3) arma el resumen (máximo 20 tareas, nombra 6 y "…y N
+  más": ~12 líneas; con más de 20 abiertas el título dice 20) y lo manda SOLO
+  por WhatsApp desde el número viejo de Meta, como texto libre (sin plantilla
+  ni push): con la ventana de 24 h cerrada Meta lo rechaza, queda
+  `digestSent: false` y no se reintenta. Hasta el 14-dic se cortaba a los 60 s
+  en el paso 1 y, aunque hubiera llegado, cada tarea fallaba (faltaban esas dos
+  columnas): nunca hubo tareas ni resumen. Ahora (`hot-contacts.ts`) va de los
+  etiquetados más recientes a los más viejos, 6 a la vez; `maxDuration` 60 s
+  (Fluid compute sin confirmar) y los límites de cada paso salen de ese número
+  (40 % y dos tercios). Sin índice único de tareas: dos corridas a la vez
+  pueden repetir una tarea (raro); un índice así haría fallar la fusión de
+  contactos cuando las dos copias tienen tarea abierta. Resultado en el log
+  `[CronFollowups]`.
+  Interruptores: `followup_auto_create`, `followup_digest_enabled`.
 - `should-reply.ts`: si alguien del equipo escribe desde el CRM, el bot se pausa
   **30 minutos** con ese cliente (el reloj se reinicia con cada mensaje humano).
   El interruptor manual de la bandeja lo apaga sin límite (sin `ai_paused_at`).
@@ -160,16 +182,40 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
   su id en `channel_metadata.telnyx_ids` (no en `channel_message_id`, que es
   único y deduplica entrantes); las respuestas del bot y los seguimientos
   guardan además `answering` (el mensaje del cliente que contestan).
-  `lib/whatsapp/delivery-failure.ts` busca la fila (última hora; 3 reintentos
-  cada 3 s porque el aviso puede llegar antes de que se guarde), escribe
-  `channel_metadata.delivery_failed` (la bandeja lo muestra en rojo y el bot lo
-  lee como "NO le llegó al cliente"), reenvía UNA vez a los ~20 s los
-  temporales (40005, 40006, 40008, 40014) de mensajes del bot si el cliente no
-  volvió a escribir, nadie contestó y la ventana sigue abierta, y en lo demás
-  avisa por cliente (push + WhatsApp). El 40015 nunca se reenvía; si se repite,
-  pedirle a soporte de Telnyx que revise su filtro para el perfil.
-  Vigilar: `select channel_metadata->'delivery_failed'->>'code', count(*) from
-  crm_interactions where channel_metadata ? 'delivery_failed' group by 1`.
+  `lib/whatsapp/delivery-failure.ts` busca la fila (última hora; durante 18 s,
+  porque el aviso puede llegar antes de que se guarde: la respuesta del bot se
+  guarda después de enviar la foto, que puede tardar 15 s) y anota la
+  falla bajo su propio id de Telnyx en `channel_metadata.delivery` (texto y
+  foto por separado; un reenvío lleva `resend_of`, el original `resent`). La
+  escritura es atómica con las funciones SQL de la migración 010
+  (`crm_claim_delivery_failure`, `crm_record_delivery_resend`; **aplicarla
+  antes de publicar**: sin ella cada falla solo avisa y nada se reenvía). Un id
+  ya anotado no se vuelve a procesar (Telnyx repite avisos y `message.sent` y
+  `message.finalized` pueden traer la misma falla). La bandeja muestra en rojo
+  lo que no llegó (gris si se reenvió) y el bot lo lee como "NO le llegó al
+  cliente". Los temporales (40005, 40006, 40008, 40014) de mensajes del bot se
+  reenvían UNA vez tras ~15 s (17 s la foto; menos si a la función le queda
+  poco tiempo, y por debajo de 8 s no se reenvía y se avisa) si nadie más
+  escribió, la ventana sigue abierta y, si es un seguimiento, el contacto no
+  está en `do_not_contact` y los seguimientos siguen encendidos. Si el cliente
+  volvió a escribir se deja al bot solo si escribió DESPUÉS de anotarse la
+  falla y el bot puede contestarle; si no, se avisa. Seguimientos a un
+  `do_not_contact` o con el interruptor apagado: solo se anotan (una respuesta
+  a un `do_not_contact` que escribió sí se reenvía o avisa: "no contactar"
+  frena solo lo que el bot escribe primero).
+  Lo demás avisa por cliente y por parte (push + WhatsApp), con dos frenos: la
+  foto no avisa si el texto de la misma respuesta ya falló con un código que no
+  se reenvía (ese aviso ya nombra al cliente), y desde el 4.º cliente en 10 min
+  sale un solo aviso "(varios clientes)" que manda a la bandeja, y nada más
+  hasta que pasen los 10 min (cuenta clientes, no avisos; en memoria, por
+  instancia). Lo que no queda en rojo en la bandeja (no se encontró el
+  mensaje, o no se pudo anotar) siempre avisa. El webhook responde
+  200 al instante (Telnyx espera hasta 10 s y repite enseguida, sin pausa) y
+  sigue con `waitUntil` dentro de `maxDuration` (60 s). El 40015 nunca se
+  reenvía; si se repite, pedirle a soporte de Telnyx que revise su filtro.
+  Vigilar: `select e.value->>'code', count(*) from crm_interactions,
+  jsonb_each(channel_metadata->'delivery') e where channel_metadata ?
+  'delivery' group by 1`.
 - TEMPORAL: `lib/integrations/telnyx-capture.ts` guarda solo los campos de
   identidad de algunos eventos (en `channel_metadata.telnyx_capture` y en
   `crm_app_settings.debug_telnyx_whatsapp_messages`) para arreglar los clientes
@@ -212,10 +258,10 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
    perdían con el primer aviso; ya no. Revisar `select count(*) from
    crm_push_subscriptions`); confirmar que los clientes de los anuncios de reels entran
    por el 305; verificar con tráfico la respuesta deslizando a un aviso bajo
-   Telnyx. Menores, vistos en la revisión del 13-dic: los avisos de fallos de
-   Telnyx no tienen techo durante una caída larga; no se ha visto aún qué trae
+   Telnyx. Menores, vistos en la revisión del 13-dic: los avisos de canal roto
+   de Telnyx se repiten cada 10 min mientras dure la caída; no se ha visto aún qué trae
    `errors[0].meta` en un 40008 (el error de Meta; se guarda tal cual en
-   `delivery_failed.meta`); la bandeja muestra el "No entregado" al refrescar
+   `delivery.<id>.meta`); la bandeja muestra el "No entregado" al refrescar
    (≤30 s), no al instante; un envío que Telnyx entrega pero responde después de
    15 s queda como fallido; si la tienda escribe
    primero un texto largo y el cliente contesta en menos de ~7 s, la pausa
@@ -233,7 +279,11 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
    luego se inserta); pasar el bucket `crm-media` a privado con URLs firmadas;
    registrar el estado de entrega de los mensajes salientes por el número viejo
    (Meta: no se guarda el id ni los fallos asíncronos; los de Telnyx sí, ver
-   arriba).
+   arriba). Leads: falta un índice único de un lead abierto por contacto
+   (`crm_leads(contact_id)` donde el estado no es won/lost); hoy 2 contactos
+   tienen varios leads abiertos (uno con 3; vienen de copias fusionadas) y
+   unirlos cambia datos (preguntar a Carlos). Hasta
+   entonces dos corridas del cron a la vez pueden duplicar un lead.
 4. **Velocidad, lo que falta:** doble verificación de sesión en `middleware.ts` y
    `app/(crm)/layout.tsx`; imágenes sin optimizar; listas de leads sin límite.
 5. **Next.js:** 14.2.35 es el último 14 y sigue con avisos de seguridad; pasar a

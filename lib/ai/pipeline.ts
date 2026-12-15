@@ -9,13 +9,26 @@
 //       outbound reply      → contacted
 //       active reservation  → negotiation
 //       completed reservation / closed-won deal → won
+//   - Only what happened after the contact's last closed lead counts: a
+//     reservation made (or, for a completed one, completed) before that close
+//     belongs to a deal already closed. So once every lead is closed, a new
+//     lead comes only from a hot tag or a reservation from after the close,
+//     and an old purchase neither marks a new lead 'won' nor hides a new
+//     reservation. Until Dec 2026 a lost lead came back the next day, a
+//     completed reservation made a new 'won' lead daily (dated that day), and
+//     a past buyer's new reservation never got a lead.
 //
 // Runs per-contact on key events (e.g. reservation created) and as a daily
 // batch sweep over hot contacts (newest first, time-boxed: see hot-contacts.ts).
 // ---------------------------------------------------------------------------
 
 import type { createAdminClient } from "@/lib/supabase/admin"
-import { HOT_TAGS, hotContactIds, sweepUntil, type SweepOptions } from "@/lib/ai/hot-contacts"
+import {
+  hotContacts,
+  lastHotTagAt,
+  sweepUntil,
+  type SweepOptions,
+} from "@/lib/ai/hot-contacts"
 
 type AdminClient = ReturnType<typeof createAdminClient>
 
@@ -43,22 +56,55 @@ interface SyncResult {
   status?: LeadStatus
 }
 
+interface LeadRow {
+  id: string
+  status: LeadStatus
+  estimated_value: number | null
+  closed_at: string | null
+  updated_at: string | null
+  created_at: string | null
+}
+
+interface ReservationRow {
+  status: string
+  total_price_cop: number | null
+  product_name: string | null
+  created_at: string | null
+  completed_at: string | null
+  updated_at: string | null
+}
+
+const isClosed = (status: LeadStatus) => status === "won" || status === "lost"
+
+/** When a lead was closed (epoch ms; NaN if unreadable). */
+const closeTime = (l: LeadRow) => Date.parse(l.closed_at ?? l.updated_at ?? l.created_at ?? "")
+
+/**
+ * When a reservation became news (epoch ms): a completed one when it was
+ * completed (completed_at, set by PATCH /api/reservations/[id]; else its
+ * last edit), any other when it was made.
+ */
+const reservationTime = (r: ReservationRow) =>
+  Date.parse(
+    (r.status === "completed" ? (r.completed_at ?? r.updated_at) : null) ?? r.created_at ?? ""
+  )
+
 /**
  * Evaluate a single contact and create/advance their lead accordingly.
- * `opts.hot`: whether the contact carries a hot tag, when the caller already
- * knows (the daily sweep only visits hot contacts); saves two queries.
+ * `opts.lastHotAt`: when the contact last got a hot tag (null: not hot), when
+ * the caller already knows (the daily sweep does); saves two queries.
  */
 export async function syncContactPipeline(
   supabase: AdminClient,
   contactId: string,
-  opts: { hot?: boolean } = {}
+  opts: { lastHotAt?: string | null } = {}
 ): Promise<SyncResult> {
   // --- Gather signals ---
-  const [reservations, lastOutbound, hotTagged, openLead, contact] =
+  const [reservations, lastOutbound, lastHotAt, leads, contact] =
     await Promise.all([
       supabase
         .from("crm_reservations")
-        .select("status, total_price_cop, product_name")
+        .select("status, total_price_cop, product_name, created_at, completed_at, updated_at")
         .eq("contact_id", contactId),
       supabase
         .from("crm_interactions")
@@ -66,15 +112,12 @@ export async function syncContactPipeline(
         .eq("contact_id", contactId)
         .eq("direction", "outbound")
         .limit(1),
-      opts.hot ?? isContactHot(supabase, contactId),
+      opts.lastHotAt === undefined ? lastHotTagAt(supabase, contactId) : opts.lastHotAt,
       supabase
         .from("crm_leads")
-        .select("id, status, estimated_value")
+        .select("id, status, estimated_value, closed_at, updated_at, created_at")
         .eq("contact_id", contactId)
-        .not("status", "in", "(won,lost)")
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle(),
+        .order("created_at", { ascending: false }),
       supabase
         .from("crm_contacts")
         .select("first_name, last_name")
@@ -82,13 +125,35 @@ export async function syncContactPipeline(
         .maybeSingle(),
     ])
 
-  const resRows = reservations.data ?? []
-  const hasCompletedRes = resRows.some((r) => r.status === "completed")
+  // Without the contact's leads we cannot tell "none" from "not read":
+  // creating one now could duplicate it.
+  if (leads.error) {
+    console.error("[Pipeline] Leads read failed:", leads.error)
+    return { action: "none" }
+  }
+  const leadRows = (leads.data ?? []) as LeadRow[]
+  // Newest open lead, as before; the rest are closed.
+  const openLead = leadRows.find((l) => !isClosed(l.status)) ?? null
+  const closedLeads = leadRows.filter((l) => isClosed(l.status))
+  // Reservations from before the last close belong to a deal already closed
+  // (won by the pipeline when it completed, or closed by hand). An
+  // unreadable close time (NaN) leaves every reservation out: the safe side.
+  const lastClose =
+    closedLeads.length > 0 ? Math.max(...closedLeads.map(closeTime)) : -Infinity
+
+  const resRows = ((reservations.data ?? []) as ReservationRow[]).filter(
+    (r) => reservationTime(r) > lastClose
+  )
+  // Newest completion first: the sale that closes the lead.
+  const completedRes = resRows
+    .filter((r) => r.status === "completed")
+    .sort((a, b) => reservationTime(b) - reservationTime(a))
+  const hasCompletedRes = completedRes.length > 0
   const activeRes = resRows.find(
     (r) => r.status === "pending_payment" || r.status === "reserved"
   )
   const hasOutbound = (lastOutbound.data?.length ?? 0) > 0
-  const isHot = hotTagged
+  const isHot = lastHotAt !== null
 
   // --- Determine target status ---
   let target: LeadStatus | null = null
@@ -101,9 +166,12 @@ export async function syncContactPipeline(
 
   const estimatedValue = activeRes
     ? Number(activeRes.total_price_cop) || null
-    : resRows.find((r) => r.status === "completed")?.total_price_cop != null
-      ? Number(resRows.find((r) => r.status === "completed")!.total_price_cop)
+    : completedRes[0]?.total_price_cop != null
+      ? Number(completedRes[0].total_price_cop)
       : null
+  // A won lead is dated when the sale happened (reports count won leads by
+  // closed_at), not when the pipeline got to it.
+  const wonAt = completedRes[0]?.completed_at ?? new Date().toISOString()
 
   const name = contact.data
     ? `${contact.data.first_name}${contact.data.last_name ? " " + contact.data.last_name : ""}`
@@ -113,7 +181,17 @@ export async function syncContactPipeline(
     : `Interés de compra — ${name}`
 
   // --- No open lead → create (only for meaningful signals) ---
-  if (!openLead.data) {
+  if (!openLead) {
+    // Any leads here are all closed: a new one needs something from after
+    // the last close, a reservation (resRows holds only those) or a hot tag.
+    // A tag is put on a contact once, so a customer back with the same
+    // interest as before does not reopen a lead someone closed; a different
+    // hot tag, or a reservation, does. Without this a lead marked lost came
+    // back the next day.
+    const hotSinceClose = lastHotAt !== null && Date.parse(lastHotAt) > lastClose
+    if (closedLeads.length > 0 && resRows.length === 0 && !hotSinceClose) {
+      return { action: "none" }
+    }
     const { error } = await supabase.from("crm_leads").insert({
       contact_id: contactId,
       title,
@@ -122,7 +200,7 @@ export async function syncContactPipeline(
       source: "whatsapp",
       estimated_value: estimatedValue,
       last_contacted_at: hasOutbound ? new Date().toISOString() : null,
-      closed_at: target === "won" ? new Date().toISOString() : null,
+      closed_at: target === "won" ? wonAt : null,
     })
     if (error) {
       console.error("[Pipeline] Lead create failed:", error)
@@ -132,18 +210,18 @@ export async function syncContactPipeline(
   }
 
   // --- Open lead exists → advance only forward ---
-  const current = openLead.data.status as LeadStatus
+  const current = openLead.status
   if (STATUS_ORDER[target] > STATUS_ORDER[current]) {
     const updates: Record<string, unknown> = { status: target }
-    if (target === "won") updates.closed_at = new Date().toISOString()
-    if (estimatedValue && !openLead.data.estimated_value)
+    if (target === "won") updates.closed_at = wonAt
+    if (estimatedValue && !openLead.estimated_value)
       updates.estimated_value = estimatedValue
     if (hasOutbound) updates.last_contacted_at = new Date().toISOString()
 
     const { error } = await supabase
       .from("crm_leads")
       .update(updates)
-      .eq("id", openLead.data.id)
+      .eq("id", openLead.id)
     if (error) {
       console.error("[Pipeline] Lead advance failed:", error)
       return { action: "none" }
@@ -152,26 +230,6 @@ export async function syncContactPipeline(
   }
 
   return { action: "none" }
-}
-
-async function isContactHot(
-  supabase: AdminClient,
-  contactId: string
-): Promise<boolean> {
-  const { data: tags } = await supabase
-    .from("crm_tags")
-    .select("id")
-    .in("name", HOT_TAGS)
-  const tagIds = (tags ?? []).map((t) => t.id)
-  if (tagIds.length === 0) return false
-
-  const { data } = await supabase
-    .from("crm_contact_tags")
-    .select("contact_id")
-    .eq("contact_id", contactId)
-    .in("tag_id", tagIds)
-    .limit(1)
-  return (data?.length ?? 0) > 0
 }
 
 export interface PipelineSweepResult {
@@ -192,13 +250,13 @@ export async function runPipelineAutomation(
   supabase: AdminClient,
   opts: SweepOptions
 ): Promise<PipelineSweepResult> {
-  const ids = await hotContactIds(supabase)
+  const contacts = await hotContacts(supabase)
   let created = 0
   let advanced = 0
   const sweep = await sweepUntil(
-    ids,
-    async (id) => {
-      const res = await syncContactPipeline(supabase, id, { hot: true })
+    contacts,
+    async ({ id, lastHotAt }) => {
+      const res = await syncContactPipeline(supabase, id, { lastHotAt })
       if (res.action === "created") created++
       else if (res.action === "advanced") advanced++
     },

@@ -131,6 +131,20 @@ test("nobody gets one when the bot is switched off on either copy", async () => 
   assert.equal(result.skipped.contact_takeover, 1)
 })
 
+test("nobody gets one when the customer is marked 'no contactar', on either copy", async () => {
+  for (const marked of ["a", "b"]) {
+    const { contacts, messages } = duplicatedCustomer(marked === "b" ? { status: "do_not_contact" } : {})
+    if (marked === "a") contacts[0].status = "do_not_contact"
+    const { db, sends, deps, followups } = harness(contacts, messages)
+
+    const result = await runAutoFollowups(db.client, NOW, deps)
+
+    assert.equal(sends.length, 0, `marked on copy ${marked}`)
+    assert.equal(followups().length, 0)
+    assert.equal(result.skipped.do_not_contact, 1, `marked on copy ${marked}`)
+  }
+})
+
 test("different customers each get theirs, each from their own number", async () => {
   const { db, sends, deps } = harness(
     [contact("shop", "+573001110005"), contact("old", "+573001110006")],

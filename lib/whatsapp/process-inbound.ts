@@ -13,9 +13,14 @@ import {
   sendWhatsAppMedia,
   type ParsedWhatsAppMessage,
   type SendResult,
+  type WhatsAppProvider,
 } from "@/lib/integrations/whatsapp"
 import { telnyxSendMetadata } from "@/lib/whatsapp/delivery-status"
-import { extractPhotoRequest, findProductPhoto } from "@/lib/ai/product-photo"
+import {
+  extractPhotoRequest,
+  findProductPhoto,
+  type ProductPhoto,
+} from "@/lib/ai/product-photo"
 import { applyBookingRequest } from "@/lib/ai/agenda"
 import {
   extractAdvisorRequest,
@@ -482,73 +487,15 @@ export async function processWhatsAppMessages(
       // --- Send reply via WhatsApp API ---
       // Answer on the transport the customer wrote on: a number can only
       // reply inside its own conversation.
-      const via = { provider: msg.provider ?? ("meta" as const) }
-      const sent = await sendWhatsAppMessage(normalizedPhone, messageText, via)
-
-      if (sent.ok) {
-        // A failed photo is not a failed reply: the text already went out.
-        let photoUrl: string | null = null
-        let photoSent: SendResult | null = null
-        if (photo) {
-          photoSent = await sendWhatsAppMedia(
-            normalizedPhone,
-            "image",
-            photo.imageUrl,
-            undefined,
-            undefined,
-            via
-          )
-          if (photoSent.ok) {
-            photoUrl = photo.imageUrl
-          } else {
-            console.error("[WhatsApp] Product photo failed:", photoSent.error)
-          }
-        }
-
-        // Save outbound message in CRM. If a merge deleted the contact while
-        // the AI was thinking, it goes to the contact that took over.
-        await saveSentReply(
-          supabase,
-          {
-            contact_id: contactId,
-            type: "whatsapp_message",
-            direction: "outbound",
-            body: messageText,
-            media_url: photoUrl,
-            media_type: photoUrl ? "image" : null,
-            channel_metadata: {
-              ai_generated: true,
-              // The customer's message this answers. If WhatsApp does not
-              // deliver the reply, it is resent only while this is still
-              // their newest message (lib/whatsapp/delivery-failure.ts).
-              answering: msg.messageId,
-              ...(photoUrl ? { product_photo: photo?.name } : {}),
-              // Telnyx's ids, to find this row when Telnyx reports later
-              // that the text or the photo never arrived.
-              ...telnyxSendMetadata(via.provider, sent, photoSent),
-            },
-            occurred_at: new Date().toISOString(),
-          },
-          {
-            label: "WhatsApp",
-            answering: msg.messageId,
-            refindContact: () => refindWhatsAppContact(supabase, normalizedPhone),
-          }
-        )
-        console.log("[WhatsApp] AI replied to:", contactId)
-      } else {
-        console.error("[WhatsApp] Failed to send reply to:", normalizedPhone, sent.error)
-        // A broken channel (expired Meta token, bad Telnyx key, no balance…)
-        // must reach a person — otherwise every reply fails in silence.
-        const failure = sendFailureAlert(sent.errorCode, via.provider)
-        if (failure) {
-          await alertAdminSystemFailure(
-            failure.kind,
-            `No se pudo enviar la respuesta del bot a ${contactName} (${crmContactUrl(contactId)}): ${sent.error}. ${failure.hint}`,
-            failure.perCustomer ? { subject: contactId } : {}
-          )
-        }
-      }
+      await sendBotReply(supabase, {
+        contactId,
+        contactName,
+        phone: normalizedPhone,
+        text: messageText,
+        photo,
+        answering: msg.messageId,
+        provider: msg.provider ?? "meta",
+      })
     } catch (error) {
       console.error("[WhatsApp] Error:", error)
     }
@@ -556,4 +503,107 @@ export async function processWhatsAppMessages(
 
   // Let alerts and tagging finish before the runtime freezes this instance.
   await Promise.allSettled(background)
+}
+
+/** How sendBotReply sends and alerts; tests pass their own. */
+export interface BotReplyDeps {
+  sendText: typeof sendWhatsAppMessage
+  sendMedia: typeof sendWhatsAppMedia
+  alert: typeof alertAdminSystemFailure
+}
+
+/**
+ * Send the bot's reply to a WhatsApp customer, the text and then the product
+ * photo, and save it in the CRM with what a later "not delivered" report
+ * needs: Telnyx's id of each send (the photo's apart) and the customer's
+ * message it answers. Exported for tests.
+ */
+export async function sendBotReply(
+  supabase: ReturnType<typeof createAdminClient>,
+  reply: {
+    contactId: string
+    contactName: string
+    /** normalizePhone'd address (phone or WhatsApp user id). */
+    phone: string
+    text: string
+    photo: ProductPhoto | null
+    /** The customer's message this answers (WhatsApp's id). */
+    answering: string
+    /** The transport the customer wrote on. */
+    provider: WhatsAppProvider
+  },
+  deps: Partial<BotReplyDeps> = {}
+): Promise<SendResult> {
+  const d: BotReplyDeps = {
+    sendText: sendWhatsAppMessage,
+    sendMedia: sendWhatsAppMedia,
+    alert: alertAdminSystemFailure,
+    ...deps,
+  }
+  const { contactId, contactName, phone, photo } = reply
+  const via = { provider: reply.provider }
+  const sent = await d.sendText(phone, reply.text, via)
+
+  if (!sent.ok) {
+    console.error("[WhatsApp] Failed to send reply to:", phone, sent.error)
+    // A broken channel (expired Meta token, bad Telnyx key, no balance…)
+    // must reach a person — otherwise every reply fails in silence.
+    const failure = sendFailureAlert(sent.errorCode, via.provider)
+    if (failure) {
+      await d.alert(
+        failure.kind,
+        `No se pudo enviar la respuesta del bot a ${contactName} (${crmContactUrl(contactId)}): ${sent.error}. ${failure.hint}`,
+        failure.perCustomer ? { subject: contactId } : {}
+      )
+    }
+    return sent
+  }
+
+  // A failed photo is not a failed reply: the text already went out.
+  let photoUrl: string | null = null
+  let photoSent: SendResult | null = null
+  if (photo) {
+    photoSent = await d.sendMedia(phone, "image", photo.imageUrl, undefined, undefined, via)
+    if (photoSent.ok) {
+      photoUrl = photo.imageUrl
+    } else {
+      console.error("[WhatsApp] Product photo failed:", photoSent.error)
+    }
+  }
+
+  // Save outbound message in CRM. If a merge deleted the contact while
+  // the AI was thinking, it goes to the contact that took over. Saved after
+  // the photo (up to 15 s): Telnyx's report that the text did not arrive can
+  // come before, and delivery-failure.ts keeps looking for this row for 18 s
+  // (LOOKUP_WAITS_MS).
+  await saveSentReply(
+    supabase,
+    {
+      contact_id: contactId,
+      type: "whatsapp_message",
+      direction: "outbound",
+      body: reply.text,
+      media_url: photoUrl,
+      media_type: photoUrl ? "image" : null,
+      channel_metadata: {
+        ai_generated: true,
+        // The customer's message this answers. If WhatsApp does not
+        // deliver the reply, it is resent only while this is still
+        // their newest message (lib/whatsapp/delivery-failure.ts).
+        answering: reply.answering,
+        ...(photoUrl ? { product_photo: photo?.name } : {}),
+        // Telnyx's ids, to find this row when Telnyx reports later
+        // that the text or the photo never arrived.
+        ...telnyxSendMetadata(via.provider, sent, photoSent),
+      },
+      occurred_at: new Date().toISOString(),
+    },
+    {
+      label: "WhatsApp",
+      answering: reply.answering,
+      refindContact: () => refindWhatsAppContact(supabase, phone),
+    }
+  )
+  console.log("[WhatsApp] AI replied to:", contactId)
+  return sent
 }

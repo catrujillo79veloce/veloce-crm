@@ -10,7 +10,7 @@
 // attachment we couldn't transcribe or caption).
 // ---------------------------------------------------------------------------
 
-import { deliveryFailureOf } from "@/lib/whatsapp/delivery-status"
+import { deliveryByPart } from "@/lib/whatsapp/delivery-status"
 
 export interface BuildAIInputParams {
   text?: string | null
@@ -179,15 +179,13 @@ export function toConversationHistory(
           : null
       const content = [row.body, spoken].filter(Boolean).join("\n")
       if (!content) continue
-      const failure = deliveryFailureOf(row.channel_metadata)
-      history.push({
-        role: "assistant",
-        content: !failure
-          ? content
-          : failure.part === "photo"
-            ? `${content}\n${PHOTO_NOT_DELIVERED_LABEL}`
-            : `${NOT_DELIVERED_LABEL}: ${content}`,
-      })
+      // The text and the photo are judged apart: both can fail, or one only.
+      // A part resent successfully counts as received.
+      const delivery = deliveryByPart(row.channel_metadata)
+      let shown = content
+      if (delivery.message?.state === "failed") shown = `${NOT_DELIVERED_LABEL}: ${shown}`
+      if (delivery.photo?.state === "failed") shown = `${shown}\n${PHOTO_NOT_DELIVERED_LABEL}`
+      history.push({ role: "assistant", content: shown })
       continue
     }
 

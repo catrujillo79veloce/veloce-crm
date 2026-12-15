@@ -26,22 +26,37 @@ const PAGE_SIZE = 1000
 /** Contacts worked at the same time by a sweep (~2 queries each in flight). */
 export const SWEEP_CONCURRENCY = 6
 
-/**
- * Contacts carrying a hot tag, each once, the most recently tagged first.
- * Read in pages so the list is complete past PostgREST's row limit.
- */
-export async function hotContactIds(supabase: AdminClient): Promise<string[]> {
+async function hotTagIds(supabase: AdminClient): Promise<string[]> {
   const { data: tags } = await supabase.from("crm_tags").select("id").in("name", HOT_TAGS)
-  const tagIds = (tags ?? []).map((t) => t.id as string)
+  return (tags ?? []).map((t) => t.id as string)
+}
+
+export interface HotContact {
+  id: string
+  /** When a hot tag was last put on the contact (ISO time). */
+  lastHotAt: string
+}
+
+/**
+ * Contacts carrying a hot tag, each once, the most recently tagged first,
+ * with the time of their newest hot tag. Read in pages so the list is
+ * complete past PostgREST's row limit.
+ *
+ * A tag is put on a contact once (re-applying it changes nothing), so
+ * lastHotAt moves only when the contact gets a hot tag it did not have.
+ */
+export async function hotContacts(supabase: AdminClient): Promise<HotContact[]> {
+  const tagIds = await hotTagIds(supabase)
   if (tagIds.length === 0) return []
 
-  const ids = new Set<string>()
+  // Rows come newest first, so a contact's first row is its newest hot tag.
+  const newest = new Map<string, string>()
   for (let from = 0; ; from += PAGE_SIZE) {
     // contact_id + tag_id (the primary key) make the order total, so pages
     // neither repeat nor skip rows.
     const { data, error } = await supabase
       .from("crm_contact_tags")
-      .select("contact_id")
+      .select("contact_id, applied_at")
       .in("tag_id", tagIds)
       .order("applied_at", { ascending: false })
       .order("contact_id", { ascending: true })
@@ -51,10 +66,35 @@ export async function hotContactIds(supabase: AdminClient): Promise<string[]> {
       console.error("[HotContacts] Read failed:", error)
       break
     }
-    for (const row of data ?? []) ids.add(row.contact_id as string)
+    for (const row of data ?? []) {
+      const id = row.contact_id as string
+      if (!newest.has(id)) newest.set(id, row.applied_at as string)
+    }
     if (!data || data.length < PAGE_SIZE) break
   }
-  return Array.from(ids)
+  return Array.from(newest, ([id, lastHotAt]) => ({ id, lastHotAt }))
+}
+
+/** Contacts carrying a hot tag, each once, the most recently tagged first. */
+export async function hotContactIds(supabase: AdminClient): Promise<string[]> {
+  return (await hotContacts(supabase)).map((c) => c.id)
+}
+
+/** When a hot tag was last put on one contact, or null if it has none. */
+export async function lastHotTagAt(
+  supabase: AdminClient,
+  contactId: string
+): Promise<string | null> {
+  const tagIds = await hotTagIds(supabase)
+  if (tagIds.length === 0) return null
+  const { data } = await supabase
+    .from("crm_contact_tags")
+    .select("applied_at")
+    .eq("contact_id", contactId)
+    .in("tag_id", tagIds)
+    .order("applied_at", { ascending: false })
+    .limit(1)
+  return (data?.[0]?.applied_at as string | undefined) ?? null
 }
 
 export interface SweepOptions {

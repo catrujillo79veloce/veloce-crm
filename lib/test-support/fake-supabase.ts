@@ -12,7 +12,8 @@
 // on crm_interactions.channel_message_id, the three unique indexes of
 // crm_contacts (WhatsApp key, instagram_id, facebook_id) on insert and
 // update, and, when a test asks for it, the foreign key from
-// crm_interactions.contact_id to crm_contacts. Rows a test seeds directly are
+// crm_interactions.contact_id to crm_contacts and, on insert, required (NOT
+// NULL) columns and partial unique indexes. Rows a test seeds directly are
 // not checked, so a test can still start from duplicates made before the
 // indexes existed.
 // ---------------------------------------------------------------------------
@@ -32,6 +33,23 @@ export interface FakeOptions {
    * messages for contacts they never seed.
    */
   contactForeignKey?: boolean
+  /**
+   * Per table, the columns an insert must give a value for (NOT NULL with no
+   * default), refused with 23502 like the real table, e.g.
+   * { crm_tasks: ["title", "assigned_to", "created_by"] }. Off by default.
+   */
+  notNull?: Record<string, string[]>
+  /**
+   * Partial unique indexes checked on insert (23505), e.g. one open
+   * follow-up task per contact. A row counts only if `where` holds and none
+   * of its key columns is null, as in Postgres.
+   */
+  uniqueWhere?: {
+    table: string
+    name: string
+    columns: string[]
+    where: (row: Row) => boolean
+  }[]
 }
 
 /** crm_contacts' unique indexes: the column each guards and its key. */
@@ -315,6 +333,31 @@ class FakeQuery implements PromiseLike<Result> {
           CONTACT_INDEXES.map((i) => i.column)
         )
         if (conflict) return { data: null, error: conflict }
+      }
+      for (const column of this.db.options.notNull?.[this.table] ?? []) {
+        if (incoming.some((r) => r[column] === undefined || r[column] === null)) {
+          return {
+            data: null,
+            error: {
+              code: "23502",
+              message: `null value in column "${column}" of relation "${this.table}" violates not-null constraint`,
+            },
+          }
+        }
+      }
+      for (const index of this.db.options.uniqueWhere ?? []) {
+        if (index.table !== this.table) continue
+        const key = (r: Row) =>
+          index.where(r) && index.columns.every((c) => r[c] != null)
+            ? JSON.stringify(index.columns.map((c) => r[c]))
+            : null
+        const taken = new Set(rows.map(key).filter((k) => k !== null))
+        for (const r of incoming) {
+          const k = key(r)
+          if (k === null) continue
+          if (taken.has(k)) return { data: null, error: uniqueViolation(index.name, k) }
+          taken.add(k)
+        }
       }
       if (this.table === "crm_interactions" && this.db.options.contactForeignKey) {
         const contacts = this.db.table("crm_contacts")

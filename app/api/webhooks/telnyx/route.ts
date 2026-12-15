@@ -12,7 +12,10 @@ import {
   storeTelnyxCapture,
   storeWabaCapture,
 } from "@/lib/integrations/telnyx-capture"
-import { recordDeliveryFailure } from "@/lib/whatsapp/delivery-failure"
+import {
+  deliveryDeadline,
+  recordDeliveryFailure,
+} from "@/lib/whatsapp/delivery-failure"
 
 // ---------------------------------------------------------------------------
 // POST /api/webhooks/telnyx
@@ -21,15 +24,22 @@ import { recordDeliveryFailure } from "@/lib/whatsapp/delivery-failure"
 // (coexistence). Same pipeline as the Meta webhook; see lib/integrations/
 // telnyx.ts for what is translated and how it is configured.
 //
-// Telnyx expects a 2xx within 2 seconds and retries otherwise, and the bot
-// needs longer than that to answer. So the request is acknowledged at once
-// and the work continues in the background (waitUntil keeps the function
-// alive). Retries are harmless anyway: every path de-duplicates by message id.
+// Telnyx wants a 2xx quickly (its messaging docs: within 10 s for API v2;
+// older pages said 2 s). Otherwise it sends the same webhook again at once,
+// with no backoff (up to 2 tries per URL, then the failover URL), and a lost
+// acknowledgment can repeat it too. The bot needs longer than that to
+// answer, and an undelivered-message report may wait ~15 s to resend. So the
+// request is acknowledged as soon as its signature is checked, and the work
+// continues in the background (waitUntil keeps the function alive until
+// maxDuration). Repeats are harmless: every path de-duplicates by message id
+// (inbound and echoes by WhatsApp's id, delivery reports by Telnyx's id).
 // ---------------------------------------------------------------------------
 
 export const maxDuration = 60
 
 export async function POST(request: NextRequest) {
+  // The background work gets what is left of maxDuration from here.
+  const startedAt = Date.now()
   const publicKey = process.env.TELNYX_PUBLIC_KEY
   if (!publicKey) {
     // Not configured yet: refuse rather than accept unsigned traffic.
@@ -57,7 +67,7 @@ export async function POST(request: NextRequest) {
   }
 
   waitUntil(
-    handle(body).catch((err) =>
+    handle(body, startedAt).catch((err) =>
       console.error("[Telnyx] Processing error:", err)
     )
   )
@@ -65,7 +75,7 @@ export async function POST(request: NextRequest) {
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function handle(body: any): Promise<void> {
+async function handle(body: any, startedAt: number): Promise<void> {
   const event = parseTelnyxWebhook(body)
 
   switch (event.kind) {
@@ -105,8 +115,14 @@ async function handle(body: any): Promise<void> {
         event.meta !== undefined ? JSON.stringify(event.meta).slice(0, 500) : "-"
       )
       // Marked on the message, resent once if temporary, a person told
-      // otherwise: lib/whatsapp/delivery-failure.ts.
-      const outcome = await recordDeliveryFailure(createAdminClient(), event)
+      // otherwise: lib/whatsapp/delivery-failure.ts. Within this function's
+      // time, counted from when the report arrived.
+      const outcome = await recordDeliveryFailure(
+        createAdminClient(),
+        event,
+        {},
+        { deadline: deliveryDeadline(startedAt, maxDuration) }
+      )
       console.log("[Telnyx] Undelivered message handled:", outcome)
       return
     }

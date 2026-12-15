@@ -16,6 +16,7 @@
 //   - the customer wrote last (nothing to follow up — the bot owes a reply)
 //   - a person on the team wrote last, or took the conversation over
 //   - the bot is paused (globally or for that contact)
+//   - the customer is marked "no contactar" (status do_not_contact)
 //   - that customer already got a follow-up in the last FOLLOWUP_COOLDOWN_DAYS
 //
 // A WhatsApp customer can exist as two contacts (two first messages arriving
@@ -313,6 +314,17 @@ export async function runAutoFollowups(
       const gate = await shouldAIReply(supabase, id)
       if (!gate.ok) return skip(gate.reason ?? "ai_paused")
     }
+
+    // A customer marked "no contactar" (on any copy) gets no follow-up: the
+    // bot may still answer when they write, but it never writes first.
+    const { data: doNotContact, error: statusError } = await supabase
+      .from("crm_contacts")
+      .select("id")
+      .in("id", contactIds)
+      .eq("status", "do_not_contact")
+      .limit(1)
+    if (statusError) return skip("db_error")
+    if (doNotContact && doNotContact.length > 0) return skip("do_not_contact")
 
     // Write on the conversation the bot last answered in.
     const contactId = rows[0]?.contact_id ?? contactIds[0]
