@@ -95,6 +95,25 @@ Otras piezas:
   **15 minutos** con ese cliente (el reloj se reinicia con cada mensaje humano;
   eran 30 hasta el 16-dic y el reinicio los volvía horas).
   El interruptor manual de la bandeja lo apaga sin límite (sin `ai_paused_at`).
+  La pausa solo se vence cuando el cliente vuelve a escribir: nada la revisa
+  sola. Por eso existe `owed-replies.ts`.
+- `owed-replies.ts`: el bot retoma el chat que la tienda dejó a medias. Tres
+  corridas al día (10 AM, 2 PM y 5 PM; crons en `vercel.json`, rutas
+  `/api/cron/owed-replies{,-midday,-pm}`). Solo si: escribió una PERSONA de
+  último antes (prueba positiva: `team_member_id`, `human_reply` o
+  `via=admin_whatsapp_reply`; una campaña o una reseña NO cuenta), el cliente
+  contestó después y nadie le respondió, y en esa tanda de mensajes suyos hay
+  algo que responder — se mira la TANDA completa, no el último: "Necesito una
+  de 2nda mano / Pami hijo / Gracias 🙏" es una pregunta, no una despedida.
+  No responde si el último mensaje de la tienda es una nota de voz que el bot
+  no puede leer (avisa a un asesor), ni fuera de 7 AM–8 PM, ni antes de que
+  venza la pausa (`TAKEOVER_EXPIRY_MINUTES` + 5), ni pasadas 23 h. Tope de 3
+  por corrida. Marca el mensaje del cliente en `channel_metadata.owed_reply`
+  para no responder dos veces (update condicional, sin migración). Envía con
+  `sendBotReply`, el mismo del webhook, así que la foto, los ids de Telnyx y
+  el reenvío de lo no entregado funcionan igual. `[CITA:]` nunca agenda desde
+  un cron: avisa a un asesor. Interruptor: `owed_replies_enabled`. Log
+  `[OwedReplies]`.
 - `reply-guards.ts`: transcribe los audios que envía el equipo para que el bot
   los lea; si el cliente manda varios mensajes seguidos, solo responde la
   ejecución del más reciente.
@@ -269,6 +288,17 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
    15 s queda como fallido; si la tienda escribe
    primero un texto largo y el cliente contesta en menos de ~7 s, la pausa
    llega ~27 s tarde y el bot puede contestar encima.
+   **El bot no sabe que la tienda mandó una nota de voz desde el celular.** El
+   eco llega con `media_type` nulo, sin `media_url` y con el cuerpo
+   "[audio enviado desde el celular]", así que no hay nada que transcribir y,
+   peor, `transcribeOutboundAudios` y la etiqueta "nota de voz … no conoces su
+   contenido" (`toConversationHistory`) se activan con `media_type = 'audio'`:
+   con el eco, ninguna de las dos corre y el bot ve el texto literal entre
+   corchetes. Arreglo chico: reconocer ese cuerpo y mostrarle la misma
+   etiqueta que ya existe para los audios de la bandeja, para que use
+   `[ASESOR:]` en vez de responder encima. `owed-replies.ts` ya no responde en
+   ese caso (avisa), pero el bot en vivo sí. Vigilar:
+   `select count(*) from crm_interactions where body like '[audio enviado%'`.
    Instagram: Meta entrega cada mensaje DOS veces (desde mediados de octubre,
    todos). Ya no duplica contactos ni respuestas, pero fotos y audios se
    procesan dos veces (costo doble de transcripción). Revisar en el panel de

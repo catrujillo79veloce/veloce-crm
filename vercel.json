@@ -23,6 +23,18 @@
     {
       "path": "/api/cron/followup-messages-pm",
       "schedule": "0 23 * * *"
+    },
+    {
+      "path": "/api/cron/owed-replies",
+      "schedule": "0 15 * * *"
+    },
+    {
+      "path": "/api/cron/owed-replies-midday",
+      "schedule": "0 19 * * *"
+    },
+    {
+      "path": "/api/cron/owed-replies-pm",
+      "schedule": "0 22 * * *"
     }
   ]
 }
