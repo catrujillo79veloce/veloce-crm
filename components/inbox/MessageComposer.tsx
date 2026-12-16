@@ -84,6 +84,8 @@ interface MessageComposerProps {
 type Mode = "message" | "note"
 
 const WAIT_FOR_UPLOAD = "Espera a que termine de subir el archivo y vuelve a enviar: todavía no ha salido nada."
+// A permission prompt left unanswered must not keep the buttons locked.
+const MIC_OPEN_TIMEOUT_MS = 10_000
 
 export default function MessageComposer({
   contact,
@@ -157,10 +159,20 @@ export default function MessageComposer({
   useEffect(() => {
     if (!uploading) setError((e) => (e === WAIT_FOR_UPLOAD ? "" : e))
   }, [uploading])
+  // The failure of the upload under way, if it failed: the only error the
+  // "wait" notice gives way to. Older errors (a send that failed before) do.
+  const uploadErrorRef = useRef("")
   const [recording, setRecording] = useState(false)
   // While the browser opens the microphone (with the permission prompt, it
   // can take seconds): it counts as recording for the buttons that attach.
   const [micOpening, setMicOpening] = useState(false)
+  // Each tap on the microphone is an attempt; a newer number drops the one
+  // still opening (another chat opened, the chat closed, no answer in time).
+  const micAttemptRef = useRef(0)
+  const dropMicAttempt = useCallback(() => {
+    micAttemptRef.current += 1
+    setMicOpening(false)
+  }, [])
   const [recordSeconds, setRecordSeconds] = useState(0)
   const recorderRef = useRef<MediaRecorder | null>(null)
   const recordChunksRef = useRef<Blob[]>([])
@@ -241,11 +253,14 @@ export default function MessageComposer({
       if (file) {
         const target = uploadTarget()
         const failedUpload = (message: string) => {
-          if (target.stillHere()) setError(message)
-          else toast("error", `No se pudo subir el archivo para ${target.name}: ${message}.`)
+          if (target.stillHere()) {
+            uploadErrorRef.current = message
+            setError(message)
+          } else toast("error", `No se pudo subir el archivo para ${target.name}: ${message}.`)
         }
         setError("")
         setProductPickerOpen(false)
+        uploadErrorRef.current = ""
         setUploading(true)
         try {
           const fd = new FormData()
@@ -287,9 +302,12 @@ export default function MessageComposer({
     async (blob: Blob, mime: string) => {
       const target = uploadTarget()
       const failedUpload = (message: string) => {
-        if (target.stillHere()) setError(message)
-        else toast("error", `No se pudo subir la nota de voz para ${target.name}: ${message}.`)
+        if (target.stillHere()) {
+          uploadErrorRef.current = message
+          setError(message)
+        } else toast("error", `No se pudo subir la nota de voz para ${target.name}: ${message}.`)
       }
+      uploadErrorRef.current = ""
       setUploading(true)
       try {
         const type = baseMime(mime)
@@ -350,17 +368,36 @@ export default function MessageComposer({
     // The voice note takes the attachment's place: a product picked now
     // would be lost.
     setProductPickerOpen(false)
+    const attempt = ++micAttemptRef.current
+    const current = () => micAttemptRef.current === attempt
     setMicOpening(true)
+    const giveUp = setTimeout(() => {
+      if (!current()) return
+      dropMicAttempt()
+      setError(
+        "El navegador no abrió el micrófono. Si te pidió permiso, acéptalo y toca el micrófono otra vez."
+      )
+    }, MIC_OPEN_TIMEOUT_MS)
     let stream: MediaStream
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true })
     } catch {
-      setError("No hay permiso para usar el micrófono. Actívalo en el navegador e intenta de nuevo.")
+      clearTimeout(giveUp)
+      if (current()) {
+        setMicOpening(false)
+        setError("No hay permiso para usar el micrófono. Actívalo en el navegador e intenta de nuevo.")
+      }
       return
-    } finally {
-      // Drawn together with setRecording(true) below: no gap in between.
-      setMicOpening(false)
     }
+    clearTimeout(giveUp)
+    // Dropped while it opened: the microphone is closed again, nothing is
+    // recorded (it would record for a chat that is no longer open).
+    if (!current()) {
+      stream.getTracks().forEach((t) => t.stop())
+      return
+    }
+    // Drawn together with setRecording(true) below: no gap in between.
+    setMicOpening(false)
     try {
       const recorder = new MediaRecorder(stream, { mimeType: mime })
       recordChunksRef.current = []
@@ -399,7 +436,7 @@ export default function MessageComposer({
       stream.getTracks().forEach((t) => t.stop())
       setError("No se pudo iniciar la grabación.")
     }
-  }, [stopRecordTimer, uploadVoiceNote])
+  }, [stopRecordTimer, uploadVoiceNote, dropMicAttempt])
 
   const finishRecording = useCallback((cancel: boolean) => {
     const recorder = recorderRef.current
@@ -411,13 +448,15 @@ export default function MessageComposer({
   // Stop the microphone if the composer unmounts or the contact changes.
   useEffect(() => {
     return () => {
+      // One still opening is dropped too.
+      dropMicAttempt()
       const recorder = recorderRef.current
       if (recorder && recorder.state !== "inactive") {
         recordCancelledRef.current = true
         recorder.stop()
       }
     }
-  }, [contact.id])
+  }, [contact.id, dropMicAttempt])
 
   // -------------------------------------------------------------------------
   // Mention autocomplete
@@ -467,10 +506,10 @@ export default function MessageComposer({
     if (sending) return
     // Like the Send button: not while a file is still uploading (Enter would
     // send the text without it). Said, so it is not taken for sent. A note
-    // carries no file, so it does not wait. An error already shown (the
-    // upload failing in this same instant) is kept: it says more.
+    // carries no file, so it does not wait. The upload's own failure, shown
+    // in this same instant, is kept: it says more.
     if (uploading && !isNote) {
-      setError((e) => (e && e !== WAIT_FOR_UPLOAD ? e : WAIT_FOR_UPLOAD))
+      setError((e) => (e && e === uploadErrorRef.current ? e : WAIT_FOR_UPLOAD))
       return
     }
     if (!trimmed && (isNote || !attachment)) return
