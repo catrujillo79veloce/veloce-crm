@@ -12,9 +12,9 @@ import {
   NOT_DELIVERED_LABEL,
   UNREADABLE_VOICE_NOTE_LABEL,
   buildAIInput,
-  phoneMediaKind,
   toConversationHistory,
 } from "@/lib/ai/build-ai-input"
+import { PHONE_MEDIA_KINDS, phoneMediaKind } from "@/lib/whatsapp/phone-media"
 import { extractFirstAttachment } from "@/lib/integrations/instagram"
 
 test("a shared reel reaches the bot with its caption", () => {
@@ -435,15 +435,81 @@ test("a voice note from the phone that WhatsApp did not deliver is marked too", 
   assert.match(history[0].content, /no conoces su contenido/)
 })
 
-test("the app's automatic greeting is still handled as a greeting", () => {
-  // The automated branch returns before any of this, so a placeholder body
-  // there (WhatsApp does not send one, but nothing stops it) keeps that path.
+test("a placeholder is never shown raw, not even on the automated path", () => {
+  // Today echo-kind.ts keeps these apart (a placeholder is too short and too
+  // bracketed to pass for a greeting), but nothing here depends on that: a
+  // placeholder flagged automated must still be labelled, not pasted after
+  // "[Mensaje automatico...]".
   const history = toConversationHistory([
     {
       direction: "outbound",
       body: "[audio enviado desde el celular]",
       channel_metadata: { automated: true, via: "whatsapp_business_app" },
     },
+    {
+      direction: "outbound",
+      body: "¡Hola! Gracias por escribirnos.",
+      channel_metadata: { automated: true, via: "whatsapp_business_app" },
+    },
   ])
-  assert.ok(history[0].content.startsWith(APP_AUTOMATIC_MESSAGE_LABEL))
+  assert.ok(history[1].content.includes("nota de voz"))
+  assert.ok(!history[1].content.includes("enviado desde el celular"))
+  assert.ok(history[0].content.startsWith(APP_AUTOMATIC_MESSAGE_LABEL), "a real greeting is untouched")
+})
+
+test("what the asesor typed with the photo is kept, and the photo announced", () => {
+  // WhatsApp puts a photo's caption in image.caption, so those words do reach
+  // us — telling the bot it knows nothing would be a lie, and would push it to
+  // escalate over a price it was given.
+  const history = toConversationHistory([
+    {
+      direction: "outbound",
+      body: "Esta es la F7 talla 53, te la dejo en $21.900.000",
+      media_type: "image",
+      channel_metadata: PHONE_ECHO,
+    },
+  ])
+  assert.match(history[0].content, /\$21\.900\.000/)
+  assert.match(history[0].content, /le envio una foto/)
+})
+
+test("a file from the phone is known by its kind, with no placeholder body", () => {
+  // The structural mark of an echo: a kind and NO url (there is no file to
+  // fetch). Every other outbound writer sets both columns or neither.
+  const history = toConversationHistory([
+    {
+      direction: "outbound",
+      body: "",
+      media_type: "document",
+      channel_metadata: PHONE_ECHO,
+    },
+  ])
+  assert.match(history[0].content, /le envio un documento/)
+})
+
+test("a location or a contact card from the phone no longer vanishes", () => {
+  // These have no key of their own in the webhook, so they used to be saved
+  // with an empty body and disappeared from the thread entirely.
+  const history = toConversationHistory([
+    { direction: "outbound", body: "[contacts enviado desde el celular]", channel_metadata: PHONE_ECHO },
+    { direction: "outbound", body: "[location enviado desde el celular]", channel_metadata: PHONE_ECHO },
+  ])
+  assert.match(history[0].content, /le envio una ubicacion/)
+  assert.match(history[1].content, /le envio un contacto/)
+})
+
+test("every kind the phone can send gets a label, none reaches the model raw", () => {
+  // The guard against drift: the string is built in telnyx.ts and read here.
+  // Loop the whole list rather than hardcoding it on this side, so adding a
+  // kind there cannot leave this one behind.
+  for (const kind of [...PHONE_MEDIA_KINDS, "location", "contacts", "reaction", "archivo"]) {
+    const body = `[${kind} enviado desde el celular]`
+    assert.equal(phoneMediaKind(body), kind, `${kind}: parsed back`)
+    const [turn] = toConversationHistory([
+      { direction: "outbound", body, channel_metadata: PHONE_ECHO },
+    ])
+    assert.ok(turn, `${kind}: kept in history`)
+    assert.match(turn.content, /^\[Un asesor de Veloce le envio /, `${kind}: labelled`)
+    assert.ok(!turn.content.includes("enviado desde el celular"), `${kind}: placeholder dropped`)
+  }
 })

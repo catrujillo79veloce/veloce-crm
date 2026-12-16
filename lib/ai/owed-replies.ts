@@ -53,6 +53,7 @@ import { shouldAIReply, TAKEOVER_EXPIRY_MINUTES } from "@/lib/ai/should-reply"
 import { generateAgentResponse, NO_FOLLOWUP } from "@/lib/ai/veloce-agent"
 import type { createAdminClient } from "@/lib/supabase/admin"
 import { routeForContactIds, samePhoneGroups } from "@/lib/whatsapp/customer-route"
+import { blocksAnAnswer, phoneMediaKind, phoneMediaName } from "@/lib/whatsapp/phone-media"
 import { sendBotReply } from "@/lib/whatsapp/process-inbound"
 
 type AdminClient = ReturnType<typeof createAdminClient>
@@ -208,14 +209,21 @@ export function writtenByAPerson(row: ThreadRow): boolean {
  * matches both the old rows and the new ones, and is wider than the
  * placeholder the phone sends today.
  *
- * Only audio and video block the answer. A photo or a document from the phone
- * now reaches the model with a label telling it to use `[ASESOR: ...]` when the
- * customer asks about it, which lets it answer the rest; a voice note carries
- * no visible context at all, so there is nothing to answer around.
+ * What blocks the answer is in `blocksAnAnswer` (`lib/whatsapp/phone-media.ts`):
+ * a voice note, a video, a document, a location or a contact card. A photo does
+ * not — the conversation around it usually says what it shows, and it reaches
+ * the model with a label telling it to hand over if the customer asks about the
+ * photo itself. A document is the opposite case: from a bike shop it is a quote,
+ * the content a bot is most likely to contradict while feeling sure of itself.
+ *
+ * A caption changes nothing: it is the asesor's words about a file, not the
+ * file. Only a transcription means the content itself is known.
  */
 export function unreadableFromThePhone(row: ThreadRow): boolean {
   if (row.transcription) return false
-  if (row.media_type === "audio") return true
+  if (blocksAnAnswer(row.media_type)) return true
+  if (blocksAnAnswer(phoneMediaKind(row.body))) return true
+  // Wider than today's placeholder, for anything saved in another shape.
   return /^\[(audio|video|voice|voz)\b[^\]]*\]$/i.test((row.body ?? "").trim())
 }
 
@@ -292,11 +300,12 @@ export function decideOwedReply(thread: ThreadRow[], now: Date): OwedReplyDecisi
   }
 
   if (unreadableFromThePhone(previous)) {
+    const what = phoneMediaName(previous.media_type ?? phoneMediaKind(previous.body))
     return {
       send: false,
       reason: "asesor_voice_note",
       contactId,
-      alert: `Le enviaste una nota de voz y el cliente respondio: "${texts.join(" / ").slice(0, 200)}". Nadie le ha contestado. El bot no responde porque no sabe que le dijiste en el audio.`,
+      alert: `Le enviaste ${what} y el cliente respondio: "${texts.join(" / ").slice(0, 200)}". Nadie le ha contestado. El bot no responde porque no sabe que le mandaste.`,
     }
   }
 

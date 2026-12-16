@@ -31,6 +31,7 @@ import type {
   SendResult,
   WhatsAppMediaKind,
 } from "@/lib/integrations/whatsapp"
+import { PHONE_MEDIA_KINDS, phoneMediaPlaceholder } from "@/lib/whatsapp/phone-media"
 
 const API_BASE = "https://api.telnyx.com/v2"
 const SIGNATURE_TOLERANCE_SECONDS = 5 * 60
@@ -318,13 +319,8 @@ export type TelnyxEvent =
     }
   | { kind: "ignored"; reason: string }
 
-const MEDIA_KINDS: WhatsAppMediaKind[] = [
-  "image",
-  "audio",
-  "video",
-  "document",
-  "sticker",
-]
+/** One list, shared with the readers of what the phone sends. */
+const MEDIA_KINDS: WhatsAppMediaKind[] = [...PHONE_MEDIA_KINDS]
 
 /** Delivery statuses Telnyx reports for a message that did not arrive. */
 const FAILED_STATUSES = ["sending_failed", "delivery_failed", "undeliverable"]
@@ -412,9 +408,27 @@ export function parseTelnyxWebhook(webhook: Json): TelnyxEvent {
     const messageId = String(payload.id ?? body.foreign_id ?? body.id ?? "")
     if (!to || !messageId) return { kind: "ignored", reason: "echo without ids" }
     const echoMediaKind = MEDIA_KINDS.find((k) => body[k])
+    // The caption first: WhatsApp puts what the asesor typed with a photo in
+    // `image.caption`, not in `text.body` (the inbound branch below reads it
+    // the same way). Dropping it was the worse half of this bug — the bot was
+    // told "a file went out and you have no idea what it says" when the price
+    // was right there in the webhook.
+    const echoCaption = echoMediaKind
+      ? (body[echoMediaKind] as { caption?: unknown } | undefined)?.caption
+      : undefined
+    // A type that is not a file (a location, a contact card, a reaction) has no
+    // key of its own, so only `body.type` names it. Without this such an echo
+    // was saved with an empty body and vanished from the thread: the bot never
+    // knew anything had left the shop, and the owed-replies cron answered over
+    // it. Four of them in the first five days.
+    const echoType = String(body.type ?? "")
     const text =
       body.text?.body ??
-      (echoMediaKind ? `[${body.type ?? "archivo"} enviado desde el celular]` : "")
+      (typeof echoCaption === "string" && echoCaption.trim()
+        ? echoCaption
+        : echoMediaKind || (echoType && echoType.toLowerCase() !== "text")
+          ? phoneMediaPlaceholder(echoType)
+          : "")
     return {
       kind: "echo",
       echo: {

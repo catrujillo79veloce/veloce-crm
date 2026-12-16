@@ -11,6 +11,7 @@
 // ---------------------------------------------------------------------------
 
 import { deliveryByPart } from "@/lib/whatsapp/delivery-status"
+import { phoneMediaKind, phoneMediaName } from "@/lib/whatsapp/phone-media"
 
 export interface BuildAIInputParams {
   text?: string | null
@@ -94,12 +95,17 @@ export function buildAdContext(
 
 /** The columns of crm_interactions the history is built from. */
 export const HISTORY_COLUMNS =
-  "direction, body, media_type, media_caption, transcription, vision_caption, channel_message_id, channel_metadata, occurred_at"
+  "direction, body, media_type, media_url, media_caption, transcription, vision_caption, channel_message_id, channel_metadata, occurred_at"
 
 export interface HistoryRow {
   direction: string
   body: string | null
   media_type?: string | null
+  /**
+   * Read only to tell apart a file the shop sent from the phone (a kind, no
+   * URL: there is nothing to fetch) from one the CRM or the bot sent (both).
+   */
+  media_url?: string | null
   media_caption?: string | null
   transcription?: string | null
   vision_caption?: string | null
@@ -139,32 +145,38 @@ export const UNREADABLE_VOICE_NOTE_LABEL =
   "[Un asesor de Veloce le envio una nota de voz al cliente; no conoces su contenido. Si el cliente se refiere a ella y no puedes responder con certeza, usa [ASESOR: ...]]"
 
 /**
- * A file the shop sent BY HAND from the WhatsApp Business app on the phone.
+ * A file the shop sent BY HAND from the WhatsApp Business app on the phone,
+ * whose content nobody recorded: Telnyx sends no media URL for an echo.
  *
- * Telnyx sends no media URL for an echo, so there is nothing to download or
- * transcribe; until 16-dic it sent us no kind either, and the only trace was
- * this placeholder, built in `lib/integrations/telnyx.ts` out of WhatsApp's own
- * type name: "[audio enviado desde el celular]", "[image enviado desde el
- * celular]", "[video …]", "[document …]", "[sticker …]", and "[archivo …]"
- * when the type is missing.
+ * Two ways in, because there are two generations of row. The kind is stored in
+ * media_type from 16-dic; the 206 rows saved before that have only the
+ * placeholder body (`phoneMediaKind`). The structural test is
+ * `media_type set AND media_url empty`, which is unique to an echo: every other
+ * outbound writer sets both columns or neither (`send-whatsapp.ts`, the
+ * Instagram and Messenger send routes, and `process-inbound.ts`, whose product
+ * photo carries its URL).
  *
- * Matched on the BODY, not on media_type: the rows already saved have none.
- * It also has to be the body, because media_type alone cannot tell these
- * apart from the photos the BOT sends — those are outbound rows with
- * media_type 'image' too (`process-inbound.ts`), and the bot does know what
- * they show, since it asked for them. Only what a person sent from the phone
- * is content nobody recorded.
+ * That distinction is the whole point of not keying this on media_type alone:
+ * the photos the BOT sends are outbound rows with media_type 'image' too, and
+ * it does know what those show — it asked for them with [FOTO:].
  */
-const PHONE_MEDIA_BODY = /^\[\s*([a-záéíóúñ]+)\s+enviado desde el celular\s*\]$/i
-
-export function phoneMediaKind(body?: string | null): string | null {
-  const match = PHONE_MEDIA_BODY.exec((body ?? "").trim())
-  return match ? match[1].toLowerCase() : null
+function fileSentFromThePhone(row: HistoryRow): string | null {
+  const fromBody = phoneMediaKind(row.body)
+  if (fromBody) return fromBody
+  const sentFromTheApp =
+    !!row.channel_metadata &&
+    typeof row.channel_metadata === "object" &&
+    (row.channel_metadata as { via?: unknown }).via === "whatsapp_business_app"
+  return row.media_type && !row.media_url && sentFromTheApp ? row.media_type : null
 }
 
 /** How the bot is told about a file from the phone it cannot read. */
-function unreadableAsesorFile(kind: string): string {
-  switch (kind) {
+function unreadableAsesorFile(kind: string | null | undefined): string {
+  switch ((kind ?? "").toLowerCase()) {
+    case "audio":
+    case "voice":
+    case "voz":
+      return UNREADABLE_VOICE_NOTE_LABEL
     case "video":
       return "[Un asesor de Veloce le envio un video al cliente desde el celular; no conoces su contenido. Si el cliente se refiere a el y no puedes responder con certeza, usa [ASESOR: ...]]"
     case "image":
@@ -172,8 +184,13 @@ function unreadableAsesorFile(kind: string): string {
     case "document":
       return "[Un asesor de Veloce le envio un documento al cliente desde el celular; no conoces su contenido. Si el cliente se refiere a el y no puedes responder con certeza, usa [ASESOR: ...]]"
     case "sticker":
-      // Nothing to escalate over: a sticker carries no promise.
-      return "[Un asesor de Veloce le envio un sticker al cliente]"
+    case "reaction":
+      // Nothing to escalate over: neither carries a promise.
+      return `[Un asesor de Veloce le envio ${phoneMediaName(kind)} al cliente]`
+    case "location":
+      return "[Un asesor de Veloce le envio una ubicacion al cliente desde el celular; no sabes cual. Si el cliente pregunta por ella y no puedes responder con certeza, usa [ASESOR: ...]]"
+    case "contacts":
+      return "[Un asesor de Veloce le envio un contacto al cliente desde el celular; no sabes de quien. Si el cliente pregunta por el y no puedes responder con certeza, usa [ASESOR: ...]]"
     default:
       return "[Un asesor de Veloce le envio un archivo al cliente desde el celular; no conoces su contenido. Si el cliente se refiere a el y no puedes responder con certeza, usa [ASESOR: ...]]"
   }
@@ -208,8 +225,19 @@ export function toConversationHistory(
     if (currentMessageId && row.channel_message_id === currentMessageId) continue
 
     if (row.direction !== "inbound") {
+      // A file sent by hand from the phone: the kind when it is stored, else
+      // the placeholder body of a row saved before 16-dic. Computed before the
+      // automated branch so a placeholder can never be shown raw there either:
+      // today `echo-kind.ts` keeps those two apart (a placeholder is too short
+      // and too bracketed to pass for a greeting), but nothing here relies on
+      // that holding.
+      const fromPhone = fileSentFromThePhone(row)
+      const isPlaceholder = !!phoneMediaKind(row.body)
+
       if (isAppAutomaticMessage(row)) {
-        if (row.body) {
+        if (isPlaceholder) {
+          history.push({ role: "assistant", content: unreadableAsesorFile(fromPhone) })
+        } else if (row.body) {
           history.push({
             role: "assistant",
             content: `${APP_AUTOMATIC_MESSAGE_LABEL}: ${row.body}`,
@@ -217,24 +245,24 @@ export function toConversationHistory(
         }
         continue
       }
-      // A file sent by the team: carry what was said (or at least that
-      // something was sent) so the bot does not answer over it. From the inbox
-      // a voice note arrives with media_type 'audio' and no body; from the
-      // phone it arrives as a placeholder body — and before, the bot read that
-      // placeholder literally and answered over whatever the asesor promised.
-      const fromPhone = phoneMediaKind(row.body)
+      // Carry what was said (or at least that something was sent) so the bot
+      // does not answer over it. From the inbox a voice note arrives with
+      // media_type 'audio' and no body; from the phone there is no file at all,
+      // and before this the bot read the placeholder literally and answered
+      // over whatever the asesor had promised by voice.
       const kind = row.media_type ?? fromPhone
+      const isVoiceNote = kind === "audio" || kind === "voice"
       const spoken =
-        kind === "audio" || kind === "voice"
-          ? row.transcription
-            ? `[Nota de voz enviada por un asesor de Veloce al cliente]: ${row.transcription}`
-            : UNREADABLE_VOICE_NOTE_LABEL
-          : fromPhone
-            ? unreadableAsesorFile(fromPhone)
+        isVoiceNote && row.transcription
+          ? `[Nota de voz enviada por un asesor de Veloce al cliente]: ${row.transcription}`
+          : isVoiceNote || fromPhone
+            ? unreadableAsesorFile(kind ?? fromPhone)
             : null
       // The placeholder says nothing the label does not, and reads as a second
-      // message next to it, so it is dropped in favour of the label.
-      const content = [fromPhone ? null : row.body, spoken].filter(Boolean).join("\n")
+      // message next to it, so it is dropped in favour of the label. A caption
+      // is the asesor's own words and is kept: the label then adds that a file
+      // went with them.
+      const content = [isPlaceholder ? null : row.body, spoken].filter(Boolean).join("\n")
       if (!content) continue
       // The text and the photo are judged apart: both can fail, or one only.
       // A part resent successfully counts as received.

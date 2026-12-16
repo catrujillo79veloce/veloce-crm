@@ -32,6 +32,20 @@ const PHONE = "+573001110080" // made up
 
 const ago = (minutes: number) => new Date(NOW.getTime() - minutes * 60_000).toISOString()
 
+/**
+ * The same, but off the REAL clock.
+ *
+ * Most of this file runs against the fixed NOW above, which `decideOwedReply`
+ * and `runOwedReplies` take as an argument. `shouldAIReply` does not: a pause
+ * is measured against the system clock, as it must be in production. Writing a
+ * pause with `ago()` therefore only looked recent while the real time of day
+ * happened to be near 1 PM Colombia — after that the pause read as hours old,
+ * the window counted as expired and the test flipped. A clock mixed with a
+ * fixed date is a test that passes by time of day.
+ */
+const reallyAgo = (minutes: number) =>
+  new Date(Date.now() - minutes * 60_000).toISOString()
+
 // --- Row builders -----------------------------------------------------------
 
 function customer(body: string, minutesAgo: number, extra: Partial<ThreadRow> = {}): ThreadRow {
@@ -156,6 +170,41 @@ test("a voice note from the phone is seen even though its media_type is null", (
     false,
     "a photo says nothing the bot could contradict"
   )
+})
+
+test("a quote sent as a document stops the cron too", () => {
+  // Measured over the first five days of coexistence: every document sent from
+  // the phone (5 of 5) got a customer reply, the highest rate of any kind. From
+  // a bike shop a document is a quote — prices, components, delivery — which is
+  // exactly what the bot would contradict from the catalog while feeling sure.
+  assert.equal(unreadableFromThePhone(shopPhone("[document enviado desde el celular]", 60)), true)
+  assert.equal(unreadableFromThePhone(shopPhone("[archivo enviado desde el celular]", 60)), true)
+  // A location or a contact card used to be saved blank and vanished entirely.
+  assert.equal(unreadableFromThePhone(shopPhone("[location enviado desde el celular]", 60)), true)
+  assert.equal(unreadableFromThePhone(shopPhone("[contacts enviado desde el celular]", 60)), true)
+  // And the new shape, where the kind is stored instead of guessed.
+  assert.equal(
+    unreadableFromThePhone({ ...shopPhone("", 60), media_type: "document" }),
+    true
+  )
+  // A sticker is not worth holding a chat over.
+  assert.equal(unreadableFromThePhone(shopPhone("[sticker enviado desde el celular]", 60)), false)
+})
+
+test("the alert names what the asesor actually sent", () => {
+  const decision = decideOwedReply(
+    [
+      customer("y ese precio incluye el envio?", 50),
+      shopPhone("[document enviado desde el celular]", 70),
+      customer("me pasas la cotizacion?", 80),
+    ],
+    NOW
+  )
+  assert.equal(decision.send, false)
+  if (decision.send !== false) return
+  assert.equal(decision.reason, "asesor_voice_note")
+  assert.match(decision.alert ?? "", /Le enviaste un documento/)
+  assert.ok(!(decision.alert ?? "").includes("en el audio"))
 })
 
 // ---------------------------------------------------------------------------
@@ -503,7 +552,7 @@ test("someone answering while the bot was writing stops the send", async () => {
         channel_metadata: { human_reply: true },
       })
       db.table("crm_contacts")[0].ai_enabled = false
-      db.table("crm_contacts")[0].ai_paused_at = ago(1)
+      db.table("crm_contacts")[0].ai_paused_at = reallyAgo(1)
       return "Disculpa la demora!"
     },
   })

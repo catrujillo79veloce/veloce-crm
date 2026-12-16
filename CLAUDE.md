@@ -105,10 +105,15 @@ Otras piezas:
   contestó después y nadie le respondió, y en esa tanda de mensajes suyos hay
   algo que responder — se mira la TANDA completa, no el último: "Necesito una
   de 2nda mano / Pami hijo / Gracias 🙏" es una pregunta, no una despedida.
-  No responde si el último mensaje de la tienda es una nota de voz o un video
-  que el bot no puede leer (avisa a un asesor; una foto o un documento sí los
-  contesta, con la etiqueta que le dice que no sabe qué muestran y que use
-  `[ASESOR:]` si el cliente pregunta por eso), ni fuera de 7 AM–8 PM, ni antes de que
+  No responde si el último mensaje de la tienda es algo que el bot no puede
+  leer (`blocksAnAnswer`: nota de voz, video, documento, ubicación o contacto;
+  avisa a un asesor y el aviso nombra qué fue). Una FOTO sí la contesta, con la
+  etiqueta que le dice que no sabe qué muestra y que use `[ASESOR:]` si el
+  cliente pregunta por eso: alrededor de la foto suele haber conversación que
+  el bot sí puede seguir. Un documento no: de una tienda de bicis es una
+  cotización, justo lo que contradiría con el catálogo creyéndose seguro (en
+  los 5 primeros días, los 5 documentos tuvieron respuesta del cliente, la
+  tasa más alta de todos los tipos). Tampoco responde fuera de 7 AM–8 PM, ni antes de que
   venza la pausa (`TAKEOVER_EXPIRY_MINUTES` + 5), ni pasadas 23 h. Tope de 3
   por corrida. Marca el mensaje del cliente en `channel_metadata.owed_reply`
   para no responder dos veces (update condicional, sin migración). Envía con
@@ -139,20 +144,35 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
   llega como eco (`lib/whatsapp/process-echo.ts`) y pausa el bot
   `TAKEOVER_EXPIRY_MINUTES` (15 min), en todas las copias del contacto.
 - **Archivos que la tienda manda desde el celular** (nota de voz, foto, video,
-  documento): Telnyx no manda el archivo, solo el tipo, así que no hay nada que
-  transcribir ni que ver. El eco se guarda con el cuerpo
-  "[audio enviado desde el celular]" y, desde el 16-dic, con ese tipo en
-  `media_type` (`media_url` sigue nulo; la bandeja solo dibuja la burbuja de
-  archivo cuando están los dos, así que no cambia). El bot ya no lee ese texto
-  literal: `toConversationHistory` lo cambia por la etiqueta que ya existía
-  para las notas de voz de la bandeja ("no conoces su contenido… usa
-  `[ASESOR:]`"), y por una equivalente para foto, video, documento y archivo
-  (el sticker no, no promete nada). Antes contestaba encima de lo que el asesor
-  hubiera dicho por voz. La etiqueta se reconoce por el CUERPO, no por
-  `media_type`: las fotos que manda el propio bot también son salientes con
-  `media_type = 'image'` y de esas sí sabe qué muestran. Las filas viejas (sin
-  tipo) quedan cubiertas igual. Vigilar:
+  documento, ubicación, contacto): Telnyx no manda el archivo, solo el tipo,
+  así que no hay nada que transcribir ni que ver (`transcribeOutboundAudios`
+  los salta solo: pide `media_url`). Arreglado el 16-dic; antes el bot leía
+  el texto literal "[audio enviado desde el celular]" como si el asesor lo
+  hubiera escrito y contestaba encima de lo que hubiera dicho por voz
+  (medido: pasó 14 veces en los 5 primeros días, de 84 notas de voz).
+  Tres piezas, una sola fuente (`lib/whatsapp/phone-media.ts`: la marca se
+  escribe y se lee en un solo sitio, como `whatsapp-key-cases.ts`):
+  1) `telnyx.ts` guarda el tipo (`media_type`; `media_url` sigue nulo — la
+  bandeja solo dibuja la burbuja cuando están los dos, así que no cambia) y
+  **el texto que acompaña a la foto** (`image.caption`; antes se botaba:
+  el precio venía ahí y el bot no lo veía). Un tipo que no es archivo
+  (ubicación, contacto, reacción) ya no se guarda con el cuerpo vacío: antes
+  desaparecía del hilo y el cron contestaba encima.
+  2) `build-ai-input.ts` cambia la marca por una etiqueta: la que ya existía
+  para las notas de voz ("no conoces su contenido… usa `[ASESOR:]`") y una
+  equivalente por tipo (el sticker y la reacción no llevan `[ASESOR:]`, no
+  prometen nada). Si hay texto del asesor, se conserva y la etiqueta solo
+  añade que fue con un archivo. Reconoce dos formas: la marca en el cuerpo
+  (las 206 filas viejas, sin tipo) y la estructural «tipo sin URL», que es
+  exclusiva del eco — los demás envíos salientes ponen las dos columnas o
+  ninguna. Por eso NO se cuelga de `media_type` solo: las fotos que manda el
+  propio bot también son salientes con `media_type = 'image'` y de esas sí
+  sabe qué muestran (las pidió con `[FOTO:]`). Hay una prueba que lo cuida.
+  3) `owed-replies.ts` usa `blocksAnAnswer` del mismo módulo. Vigilar:
   `select count(*) from crm_interactions where body like '%enviado desde el celular%'`.
+  Menor, de antes: a una nota de voz de la bandeja que NO se entregó se le
+  pone el "no le llegó" y encima la etiqueta con el `[ASESOR:]`, que sobra
+  (el cliente no la oyó). Pendiente, sin daño medido.
 - **Excepción: el saludo y el mensaje de ausencia automáticos de la app.** WhatsApp
   no los marca como automáticos; `lib/whatsapp/echo-kind.ts` los reconoce así:
   conversación que empieza (nada enviado en 24 h salvo otros automáticos), sale
@@ -311,6 +331,17 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
    Meta si la app quedó suscrita dos veces al webhook de Instagram.
    Menor, ya existía: `is_crm_team_member()` no fija su `search_path`; las
    funciones nuevas sí (`public, pg_temp`).
+   Vistos el 16-dic y sin arreglar, misma familia que las notas de voz (cero
+   filas hoy, solo teóricos): el cuerpo de una campaña de plantilla
+   (`[Plantilla: <nombre>]`, `app/api/campaigns/[id]/send/route.ts`) le llega
+   al bot como texto literal, igual que le llegaba la marca del celular; y si
+   un operador contesta un aviso `[ASESOR:]` con una NOTA DE VOZ,
+   `lib/ai/escalation.ts` solo guarda texto, así que no se guarda nada.
+   **Pruebas con reloj:** `shouldAIReply` mide la pausa contra el reloj del
+   sistema (como debe ser), así que una prueba que escriba `ai_paused_at`
+   derivado de un `NOW` fijo solo pasa a esa hora del día. Pasó en
+   `owed-replies.test.ts` (arreglado el 16-dic con `reallyAgo`); al escribir
+   una prueba de pausa, usar `Date.now()`.
    Revisiones completas: carpeta de notas compartidas de las sesiones
    (`revision-ronda2-2026-12-13.md`).
 3. **Estabilidad, parte delicada:** guardar el mensaje entrante antes de

@@ -155,6 +155,56 @@ test("a voice note from the shop's phone says it was a voice note", () => {
   assert.equal(event.echo.text, "[audio enviado desde el celular]")
 })
 
+test("what the asesor typed with the photo comes through, not a placeholder", () => {
+  // WhatsApp puts it in image.caption, never in text.body. Dropping it told
+  // the bot it knew nothing about a message that carried a price.
+  const event = parseTelnyxWebhook({
+    data: {
+      event_type: "message.echo",
+      payload: {
+        id: "tx-11",
+        type: "WHATSAPP",
+        direction: "outbound",
+        origin: "whatsapp_business_app",
+        from: { phone_number: "+573052451204" },
+        to: "+573001112233",
+        body: {
+          type: "image",
+          foreign_id: "wamid.C",
+          image: { id: "media-5", caption: "Esta es la F7 talla 53, te la dejo en $21.900.000" },
+        },
+      },
+    },
+  })
+  assert.equal(event.kind, "echo")
+  if (event.kind !== "echo") return
+  assert.equal(event.echo.text, "Esta es la F7 talla 53, te la dejo en $21.900.000")
+  assert.equal(event.echo.mediaKind, "image", "and the bot still learns a photo went out")
+})
+
+test("a location or contact card from the phone is not saved blank", () => {
+  // Neither has a key of its own in the webhook, so the old rule (look for a
+  // media key) left the body empty and the message vanished from the thread.
+  const event = parseTelnyxWebhook({
+    data: {
+      event_type: "message.echo",
+      payload: {
+        id: "tx-12",
+        type: "WHATSAPP",
+        direction: "outbound",
+        origin: "whatsapp_business_app",
+        from: { phone_number: "+573052451204" },
+        to: "+573001112233",
+        body: { type: "location", foreign_id: "wamid.D", location: { latitude: 6.2, longitude: -75.5 } },
+      },
+    },
+  })
+  assert.equal(event.kind, "echo")
+  if (event.kind !== "echo") return
+  assert.equal(event.echo.text, "[location enviado desde el celular]")
+  assert.equal(event.echo.mediaKind, undefined, "not a file: nothing to record as media")
+})
+
 test("a photo from the shop's phone keeps its kind too", () => {
   const event = parseTelnyxWebhook({
     data: {
