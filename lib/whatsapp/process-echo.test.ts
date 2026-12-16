@@ -451,6 +451,31 @@ test("merged away, and another delivery of the echo already saved it: a duplicat
   )
 })
 
+test("a voice note from the phone is saved as a voice note, not as text", async () => {
+  // Telnyx sends no media URL for an echo, so there is nothing to download or
+  // transcribe — but without the kind the only trace is the placeholder body,
+  // and the bot read those words as if the asesor had typed them.
+  const db = world()
+  const echo = {
+    ...appEcho("[audio enviado desde el celular]", 25),
+    mediaKind: "audio" as const,
+  }
+  assert.equal(await processBusinessAppEcho(db.client, echo), "saved")
+
+  const row = savedEcho(db)
+  assert.equal(row?.media_type, "audio")
+  assert.equal(row?.media_url, undefined, "an echo has no file to point at")
+  assert.equal(row?.channel_metadata.human_reply, true)
+  // A voice note is a person answering: the bot still steps back.
+  assert.equal(theContact(db).ai_enabled, false)
+})
+
+test("a text from the phone saves no media kind", async () => {
+  const db = world()
+  await processBusinessAppEcho(db.client, appEcho("Sí, en talla 53", 25))
+  assert.equal(savedEcho(db)?.media_type, null)
+})
+
 test("a message to someone the CRM has never seen is not tracked", async () => {
   const db = world({ contacts: [] })
   const echo = { ...appEcho("Hola mamá", 30), to: "+573000000999" }

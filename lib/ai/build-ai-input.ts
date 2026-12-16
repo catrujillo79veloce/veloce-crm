@@ -131,6 +131,54 @@ export const NOT_DELIVERED_LABEL =
 export const PHOTO_NOT_DELIVERED_LABEL =
   "[La foto del producto que enviaste con este mensaje NO le llego al cliente]"
 
+/**
+ * What the bot is told about a voice note an asesor sent and nobody
+ * transcribed. Exported so the tests assert the label the model really gets.
+ */
+export const UNREADABLE_VOICE_NOTE_LABEL =
+  "[Un asesor de Veloce le envio una nota de voz al cliente; no conoces su contenido. Si el cliente se refiere a ella y no puedes responder con certeza, usa [ASESOR: ...]]"
+
+/**
+ * A file the shop sent BY HAND from the WhatsApp Business app on the phone.
+ *
+ * Telnyx sends no media URL for an echo, so there is nothing to download or
+ * transcribe; until 16-dic it sent us no kind either, and the only trace was
+ * this placeholder, built in `lib/integrations/telnyx.ts` out of WhatsApp's own
+ * type name: "[audio enviado desde el celular]", "[image enviado desde el
+ * celular]", "[video …]", "[document …]", "[sticker …]", and "[archivo …]"
+ * when the type is missing.
+ *
+ * Matched on the BODY, not on media_type: the rows already saved have none.
+ * It also has to be the body, because media_type alone cannot tell these
+ * apart from the photos the BOT sends — those are outbound rows with
+ * media_type 'image' too (`process-inbound.ts`), and the bot does know what
+ * they show, since it asked for them. Only what a person sent from the phone
+ * is content nobody recorded.
+ */
+const PHONE_MEDIA_BODY = /^\[\s*([a-záéíóúñ]+)\s+enviado desde el celular\s*\]$/i
+
+export function phoneMediaKind(body?: string | null): string | null {
+  const match = PHONE_MEDIA_BODY.exec((body ?? "").trim())
+  return match ? match[1].toLowerCase() : null
+}
+
+/** How the bot is told about a file from the phone it cannot read. */
+function unreadableAsesorFile(kind: string): string {
+  switch (kind) {
+    case "video":
+      return "[Un asesor de Veloce le envio un video al cliente desde el celular; no conoces su contenido. Si el cliente se refiere a el y no puedes responder con certeza, usa [ASESOR: ...]]"
+    case "image":
+      return "[Un asesor de Veloce le envio una foto al cliente desde el celular; no sabes que muestra. Si el cliente pregunta por ella y no puedes responder con certeza, usa [ASESOR: ...]]"
+    case "document":
+      return "[Un asesor de Veloce le envio un documento al cliente desde el celular; no conoces su contenido. Si el cliente se refiere a el y no puedes responder con certeza, usa [ASESOR: ...]]"
+    case "sticker":
+      // Nothing to escalate over: a sticker carries no promise.
+      return "[Un asesor de Veloce le envio un sticker al cliente]"
+    default:
+      return "[Un asesor de Veloce le envio un archivo al cliente desde el celular; no conoces su contenido. Si el cliente se refiere a el y no puedes responder con certeza, usa [ASESOR: ...]]"
+  }
+}
+
 function isAppAutomaticMessage(row: HistoryRow): boolean {
   return (
     !!row.channel_metadata &&
@@ -169,15 +217,24 @@ export function toConversationHistory(
         }
         continue
       }
-      // A voice note sent by the team has no body: carry what was said (or at
-      // least that something was said) so the bot does not contradict it.
+      // A file sent by the team: carry what was said (or at least that
+      // something was sent) so the bot does not answer over it. From the inbox
+      // a voice note arrives with media_type 'audio' and no body; from the
+      // phone it arrives as a placeholder body — and before, the bot read that
+      // placeholder literally and answered over whatever the asesor promised.
+      const fromPhone = phoneMediaKind(row.body)
+      const kind = row.media_type ?? fromPhone
       const spoken =
-        row.media_type === "audio"
+        kind === "audio" || kind === "voice"
           ? row.transcription
             ? `[Nota de voz enviada por un asesor de Veloce al cliente]: ${row.transcription}`
-            : "[Un asesor de Veloce le envio una nota de voz al cliente; no conoces su contenido. Si el cliente se refiere a ella y no puedes responder con certeza, usa [ASESOR: ...]]"
-          : null
-      const content = [row.body, spoken].filter(Boolean).join("\n")
+            : UNREADABLE_VOICE_NOTE_LABEL
+          : fromPhone
+            ? unreadableAsesorFile(fromPhone)
+            : null
+      // The placeholder says nothing the label does not, and reads as a second
+      // message next to it, so it is dropped in favour of the label.
+      const content = [fromPhone ? null : row.body, spoken].filter(Boolean).join("\n")
       if (!content) continue
       // The text and the photo are judged apart: both can fail, or one only.
       // A part resent successfully counts as received.

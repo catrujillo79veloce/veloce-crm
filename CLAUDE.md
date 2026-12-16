@@ -105,8 +105,10 @@ Otras piezas:
   contestó después y nadie le respondió, y en esa tanda de mensajes suyos hay
   algo que responder — se mira la TANDA completa, no el último: "Necesito una
   de 2nda mano / Pami hijo / Gracias 🙏" es una pregunta, no una despedida.
-  No responde si el último mensaje de la tienda es una nota de voz que el bot
-  no puede leer (avisa a un asesor), ni fuera de 7 AM–8 PM, ni antes de que
+  No responde si el último mensaje de la tienda es una nota de voz o un video
+  que el bot no puede leer (avisa a un asesor; una foto o un documento sí los
+  contesta, con la etiqueta que le dice que no sabe qué muestran y que use
+  `[ASESOR:]` si el cliente pregunta por eso), ni fuera de 7 AM–8 PM, ni antes de que
   venza la pausa (`TAKEOVER_EXPIRY_MINUTES` + 5), ni pasadas 23 h. Tope de 3
   por corrida. Marca el mensaje del cliente en `channel_metadata.owed_reply`
   para no responder dos veces (update condicional, sin migración). Envía con
@@ -136,6 +138,21 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
   (la misma lógica que el webhook de Meta). Lo que la tienda escribe desde la app
   llega como eco (`lib/whatsapp/process-echo.ts`) y pausa el bot
   `TAKEOVER_EXPIRY_MINUTES` (15 min), en todas las copias del contacto.
+- **Archivos que la tienda manda desde el celular** (nota de voz, foto, video,
+  documento): Telnyx no manda el archivo, solo el tipo, así que no hay nada que
+  transcribir ni que ver. El eco se guarda con el cuerpo
+  "[audio enviado desde el celular]" y, desde el 16-dic, con ese tipo en
+  `media_type` (`media_url` sigue nulo; la bandeja solo dibuja la burbuja de
+  archivo cuando están los dos, así que no cambia). El bot ya no lee ese texto
+  literal: `toConversationHistory` lo cambia por la etiqueta que ya existía
+  para las notas de voz de la bandeja ("no conoces su contenido… usa
+  `[ASESOR:]`"), y por una equivalente para foto, video, documento y archivo
+  (el sticker no, no promete nada). Antes contestaba encima de lo que el asesor
+  hubiera dicho por voz. La etiqueta se reconoce por el CUERPO, no por
+  `media_type`: las fotos que manda el propio bot también son salientes con
+  `media_type = 'image'` y de esas sí sabe qué muestran. Las filas viejas (sin
+  tipo) quedan cubiertas igual. Vigilar:
+  `select count(*) from crm_interactions where body like '%enviado desde el celular%'`.
 - **Excepción: el saludo y el mensaje de ausencia automáticos de la app.** WhatsApp
   no los marca como automáticos; `lib/whatsapp/echo-kind.ts` los reconoce así:
   conversación que empieza (nada enviado en 24 h salvo otros automáticos), sale
@@ -288,17 +305,6 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
    15 s queda como fallido; si la tienda escribe
    primero un texto largo y el cliente contesta en menos de ~7 s, la pausa
    llega ~27 s tarde y el bot puede contestar encima.
-   **El bot no sabe que la tienda mandó una nota de voz desde el celular.** El
-   eco llega con `media_type` nulo, sin `media_url` y con el cuerpo
-   "[audio enviado desde el celular]", así que no hay nada que transcribir y,
-   peor, `transcribeOutboundAudios` y la etiqueta "nota de voz … no conoces su
-   contenido" (`toConversationHistory`) se activan con `media_type = 'audio'`:
-   con el eco, ninguna de las dos corre y el bot ve el texto literal entre
-   corchetes. Arreglo chico: reconocer ese cuerpo y mostrarle la misma
-   etiqueta que ya existe para los audios de la bandeja, para que use
-   `[ASESOR:]` en vez de responder encima. `owed-replies.ts` ya no responde en
-   ese caso (avisa), pero el bot en vivo sí. Vigilar:
-   `select count(*) from crm_interactions where body like '[audio enviado%'`.
    Instagram: Meta entrega cada mensaje DOS veces (desde mediados de octubre,
    todos). Ya no duplica contactos ni respuestas, pero fotos y audios se
    procesan dos veces (costo doble de transcripción). Revisar en el panel de

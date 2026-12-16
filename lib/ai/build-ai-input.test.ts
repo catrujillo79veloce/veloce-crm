@@ -9,7 +9,10 @@ import assert from "node:assert/strict"
 
 import {
   APP_AUTOMATIC_MESSAGE_LABEL,
+  NOT_DELIVERED_LABEL,
+  UNREADABLE_VOICE_NOTE_LABEL,
   buildAIInput,
+  phoneMediaKind,
   toConversationHistory,
 } from "@/lib/ai/build-ai-input"
 import { extractFirstAttachment } from "@/lib/integrations/instagram"
@@ -282,4 +285,165 @@ test("what a person typed on the shop phone stays as it was", () => {
     },
   ])
   assert.equal(history[0].content, "Sí la tenemos en talla M")
+})
+
+// --- A file the shop sent from the phone -----------------------------------
+// The echo has no media URL and nothing to transcribe. Until 16-dic it had no
+// media_type either, so the bot read the placeholder body literally and could
+// answer over a price or a promise the asesor had given by voice.
+
+const PHONE_ECHO = { human_reply: true, via: "whatsapp_business_app" }
+
+test("a voice note from the shop phone is not read as text", () => {
+  // The row as it was saved before 16-dic: no media_type at all.
+  const history = toConversationHistory([
+    { direction: "inbound", body: "listo, entonces cuánto quedó?" },
+    {
+      direction: "outbound",
+      body: "[audio enviado desde el celular]",
+      channel_metadata: PHONE_ECHO,
+    },
+  ])
+  assert.equal(history[0].role, "assistant")
+  assert.match(history[0].content, /le envio una nota de voz/)
+  assert.match(history[0].content, /no conoces su contenido/)
+  assert.match(history[0].content, /\[ASESOR:/)
+  assert.ok(
+    !history[0].content.includes("enviado desde el celular"),
+    "the literal placeholder never reaches the model"
+  )
+})
+
+test("a voice note saved with its kind gets the label once, not twice", () => {
+  // The row as it is saved from 16-dic: kind and placeholder body together.
+  const history = toConversationHistory([
+    {
+      direction: "outbound",
+      body: "[audio enviado desde el celular]",
+      media_type: "audio",
+      channel_metadata: PHONE_ECHO,
+    },
+  ])
+  assert.equal(history.length, 1)
+  assert.equal(history[0].content, UNREADABLE_VOICE_NOTE_LABEL)
+})
+
+test("a transcribed voice note still wins over the placeholder", () => {
+  const history = toConversationHistory([
+    {
+      direction: "outbound",
+      body: "[audio enviado desde el celular]",
+      media_type: "audio",
+      transcription: "Te la dejo en nueve millones ochocientos",
+      channel_metadata: PHONE_ECHO,
+    },
+  ])
+  assert.match(history[0].content, /nueve millones ochocientos/)
+  assert.ok(!history[0].content.includes("no conoces su contenido"))
+})
+
+test("a photo from the shop phone says the bot does not know what it shows", () => {
+  const history = toConversationHistory([
+    {
+      direction: "outbound",
+      body: "[image enviado desde el celular]",
+      media_type: "image",
+      channel_metadata: PHONE_ECHO,
+    },
+  ])
+  assert.match(history[0].content, /le envio una foto/)
+  assert.match(history[0].content, /no sabes que muestra/)
+  assert.match(history[0].content, /\[ASESOR:/)
+})
+
+test("a photo the BOT sent is not labelled as an asesor's file", () => {
+  // The bot's own replies carry media_type 'image' too (process-inbound.ts),
+  // and it does know what that photo shows: it asked for it with [FOTO:].
+  // Keying the label on media_type instead of the body would mislabel every
+  // one of them.
+  const history = toConversationHistory([
+    {
+      direction: "outbound",
+      body: "La Oiz H30 está en $12.900.000. Te mando una foto 👇",
+      media_type: "image",
+      channel_metadata: { ai_generated: true, product_photo: "Oiz H30" },
+    },
+  ])
+  assert.equal(history[0].content, "La Oiz H30 está en $12.900.000. Te mando una foto 👇")
+  assert.ok(!history[0].content.includes("asesor de Veloce"))
+})
+
+test("a video and a document from the phone are labelled, a sticker plainly", () => {
+  const history = toConversationHistory([
+    { direction: "outbound", body: "[sticker enviado desde el celular]", channel_metadata: PHONE_ECHO },
+    { direction: "outbound", body: "[document enviado desde el celular]", channel_metadata: PHONE_ECHO },
+    { direction: "outbound", body: "[video enviado desde el celular]", channel_metadata: PHONE_ECHO },
+  ])
+  assert.match(history[0].content, /le envio un video/)
+  assert.match(history[1].content, /le envio un documento/)
+  assert.match(history[2].content, /le envio un sticker/)
+  assert.ok(
+    !history[2].content.includes("[ASESOR:"),
+    "a sticker carries no promise: nothing to escalate"
+  )
+})
+
+test("an unknown kind from the phone falls back to 'un archivo'", () => {
+  // telnyx.ts writes "[archivo enviado desde el celular]" when WhatsApp sends
+  // no type at all.
+  const history = toConversationHistory([
+    { direction: "outbound", body: "[archivo enviado desde el celular]", channel_metadata: PHONE_ECHO },
+  ])
+  assert.match(history[0].content, /le envio un archivo/)
+  assert.match(history[0].content, /\[ASESOR:/)
+})
+
+test("only a message from the phone is relabelled, and only outbound", () => {
+  assert.equal(phoneMediaKind("[audio enviado desde el celular]"), "audio")
+  assert.equal(phoneMediaKind("  [Image enviado desde el celular] "), "image")
+  // Things that must NOT match: the bot's own bracketed labels, and a customer
+  // or an asesor who happens to write about an audio.
+  assert.equal(phoneMediaKind(null), null)
+  assert.equal(phoneMediaKind("te mando el audio enviado desde el celular"), null)
+  assert.equal(phoneMediaKind("[audio enviado desde el celular] mira esto"), null)
+  assert.equal(phoneMediaKind(APP_AUTOMATIC_MESSAGE_LABEL), null)
+  assert.equal(phoneMediaKind(NOT_DELIVERED_LABEL), null)
+  assert.equal(phoneMediaKind("[Audio del cliente]: hola"), null)
+
+  // A customer's message is never turned into "an asesor sent a file".
+  const history = toConversationHistory([
+    { direction: "inbound", body: "[audio enviado desde el celular]", channel_message_id: "m9" },
+  ])
+  assert.equal(history[0].role, "user")
+  assert.ok(!history[0].content.includes("asesor de Veloce"))
+})
+
+test("a voice note from the phone that WhatsApp did not deliver is marked too", () => {
+  const history = toConversationHistory([
+    {
+      direction: "outbound",
+      body: "[audio enviado desde el celular]",
+      media_type: "audio",
+      channel_metadata: {
+        ...PHONE_ECHO,
+        telnyx_ids: ["tx-7"],
+        delivery: { "tx-7": { code: "40008", part: "message" } },
+      },
+    },
+  ])
+  assert.ok(history[0].content.startsWith(NOT_DELIVERED_LABEL))
+  assert.match(history[0].content, /no conoces su contenido/)
+})
+
+test("the app's automatic greeting is still handled as a greeting", () => {
+  // The automated branch returns before any of this, so a placeholder body
+  // there (WhatsApp does not send one, but nothing stops it) keeps that path.
+  const history = toConversationHistory([
+    {
+      direction: "outbound",
+      body: "[audio enviado desde el celular]",
+      channel_metadata: { automated: true, via: "whatsapp_business_app" },
+    },
+  ])
+  assert.ok(history[0].content.startsWith(APP_AUTOMATIC_MESSAGE_LABEL))
 })

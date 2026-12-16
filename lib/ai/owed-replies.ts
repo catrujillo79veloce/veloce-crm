@@ -201,10 +201,17 @@ export function writtenByAPerson(row: ThreadRow): boolean {
  * answering over it would contradict the shop. So the bot does not answer, and
  * a person is told instead.
  *
- * Checked on the BODY, not on media_type: these rows have media_type null, so
- * a `media_type === "audio"` rule would silently never fire — which is also
- * why the live bot is blind to them (transcribeOutboundAudios and the "nota de
- * voz … no conoces su contenido" hint both key on media_type).
+ * Checked on the BODY, and kept that way: the rows saved before 16-dic have
+ * media_type null (that is why the live bot used to read the placeholder
+ * literally and answer over it — fixed in `build-ai-input.ts`, which now
+ * labels it, and in `process-echo.ts`, which saves the kind). The body rule
+ * matches both the old rows and the new ones, and is wider than the
+ * placeholder the phone sends today.
+ *
+ * Only audio and video block the answer. A photo or a document from the phone
+ * now reaches the model with a label telling it to use `[ASESOR: ...]` when the
+ * customer asks about it, which lets it answer the rest; a voice note carries
+ * no visible context at all, so there is nothing to answer around.
  */
 export function unreadableFromThePhone(row: ThreadRow): boolean {
   if (row.transcription) return false

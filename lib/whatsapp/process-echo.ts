@@ -109,6 +109,13 @@ export async function processBusinessAppEcho(
       type: "whatsapp_message",
       direction: "outbound",
       body: echo.text,
+      // No media_url: Telnyx sends no URL for an echo, so there is nothing to
+      // download or transcribe. The kind alone is what the bot needs — without
+      // it the only trace is the bracketed placeholder in `body`, and the bot
+      // answers over the voice note instead of asking for an asesor. The
+      // inbox only draws a media bubble when BOTH are set, so this changes
+      // nothing there (the placeholder text still shows).
+      media_type: echo.mediaKind ?? null,
       channel_message_id: `echo:${echo.messageId}`,
       channel_metadata: {
         ...(automatic ? { automated: true } : { human_reply: true }),

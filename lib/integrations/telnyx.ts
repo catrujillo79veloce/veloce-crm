@@ -283,6 +283,13 @@ export interface BusinessAppEcho {
   /** Customer who received it. */
   to: string
   text: string
+  /**
+   * What kind of file it was, when it was one. Telnyx gives us no media URL
+   * for an echo, so there is nothing to download or transcribe — but the kind
+   * has to be saved, or the bot only ever sees the bracketed placeholder in
+   * `text` and answers over whatever the asesor said in a voice note.
+   */
+  mediaKind?: WhatsAppMediaKind
   /** Stable id for de-duplication. */
   messageId: string
   occurredAt: string
@@ -404,16 +411,16 @@ export function parseTelnyxWebhook(webhook: Json): TelnyxEvent {
     const to = (phoneOf(payload.to) || String(body.to_user_id ?? "")).trim()
     const messageId = String(payload.id ?? body.foreign_id ?? body.id ?? "")
     if (!to || !messageId) return { kind: "ignored", reason: "echo without ids" }
+    const echoMediaKind = MEDIA_KINDS.find((k) => body[k])
     const text =
       body.text?.body ??
-      (MEDIA_KINDS.find((k) => body[k])
-        ? `[${body.type ?? "archivo"} enviado desde el celular]`
-        : "")
+      (echoMediaKind ? `[${body.type ?? "archivo"} enviado desde el celular]` : "")
     return {
       kind: "echo",
       echo: {
         to,
         text: String(text),
+        ...(echoMediaKind ? { mediaKind: echoMediaKind } : {}),
         messageId,
         occurredAt: new Date(Number(unixSeconds(body, data)) * 1000).toISOString(),
       },

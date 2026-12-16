@@ -128,6 +128,51 @@ test("a message typed on the shop's phone is an echo, not a customer message", (
   assert.equal(event.echo.to, "+573001112233")
   assert.equal(event.echo.text, "Si hay talla 53")
   assert.equal(event.echo.messageId, "tx-3")
+  assert.equal(event.echo.mediaKind, undefined, "a text echo carries no kind")
+})
+
+test("a voice note from the shop's phone says it was a voice note", () => {
+  // Telnyx sends no media URL for an echo, so the kind is the only trace.
+  // Without it the bot used to read "[audio enviado desde el celular]" as if
+  // the asesor had typed those words.
+  const event = parseTelnyxWebhook({
+    data: {
+      event_type: "message.echo",
+      payload: {
+        id: "tx-9",
+        type: "WHATSAPP",
+        direction: "outbound",
+        origin: "whatsapp_business_app",
+        from: { phone_number: "+573052451204" },
+        to: "+573001112233",
+        body: { type: "audio", foreign_id: "wamid.Y", audio: { id: "media-3" } },
+      },
+    },
+  })
+  assert.equal(event.kind, "echo")
+  if (event.kind !== "echo") return
+  assert.equal(event.echo.mediaKind, "audio")
+  assert.equal(event.echo.text, "[audio enviado desde el celular]")
+})
+
+test("a photo from the shop's phone keeps its kind too", () => {
+  const event = parseTelnyxWebhook({
+    data: {
+      event_type: "message.echo",
+      payload: {
+        id: "tx-10",
+        type: "WHATSAPP",
+        direction: "outbound",
+        origin: "whatsapp_business_app",
+        from: { phone_number: "+573052451204" },
+        to: "+573001112233",
+        body: { type: "image", foreign_id: "wamid.Z", image: { id: "media-4" } },
+      },
+    },
+  })
+  assert.equal(event.kind, "echo")
+  if (event.kind !== "echo") return
+  assert.equal(event.echo.mediaKind, "image")
 })
 
 // --- Customers who hide their number --------------------------------------
