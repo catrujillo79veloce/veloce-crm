@@ -49,7 +49,8 @@ type AdminClient = ReturnType<typeof createAdminClient>
  * 13 Dec 2026 the customer's landed after the greeting twice, by 0.1–0.2 s),
  * but a cold start or a Telnyx retry can delay one by seconds, and a returning
  * customer's contact already exists, so nothing else waits for it. Guessing
- * "the shop wrote first" wrongly silences the bot for 30 min; guessing it late
+ * "the shop wrote first" wrongly silences the bot for the whole takeover
+ * window; guessing it late
  * only delays the pause by a few seconds. Hence ~7 s, still far from the 20 s
  * of INBOUND_WAITS_MS.
  */

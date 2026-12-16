@@ -8,7 +8,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { shouldAIReply } from "@/lib/ai/should-reply"
+import { shouldAIReply, TAKEOVER_EXPIRY_MINUTES } from "@/lib/ai/should-reply"
 import {
   INBOUND_WAITS_MS,
   TOUCH_WAITS_MS,
@@ -69,7 +69,7 @@ test("a person answering from the phone pauses the bot", async () => {
   assert.equal(savedEcho(db)?.channel_metadata.human_reply, true)
   assert.equal(savedEcho(db)?.channel_metadata.automated, undefined)
   assert.equal(theContact(db).ai_enabled, false)
-  assert.ok(theContact(db).ai_paused_at, "timed pause, so it ends after 30 min")
+  assert.ok(theContact(db).ai_paused_at, "timed pause, so it ends on its own")
   assert.deepEqual(await shouldAIReply(db.client, CONTACT), {
     ok: false,
     reason: "contact_takeover",
@@ -208,7 +208,7 @@ test("the customer's message lands a moment after the greeting: still automatic"
 test("a returning customer's webhook lands 5 s after the greeting (cold start): still automatic", async () => {
   // Nothing else waits for a contact that already exists, so the short check
   // alone must outlast a late webhook; mistaking the greeting for the shop
-  // silences the bot for 30 min.
+  // silences the bot for the whole takeover window.
   const db = world({ contacts: [contact({ updated_at: at(-3 * 24 * 3600) })], interactions: [] })
   let waited = 0
   const sleep = async (ms: number) => {
@@ -319,18 +319,25 @@ test("switched off by hand: a message from the phone keeps it off for good", asy
   assert.equal(await processBusinessAppEcho(db.client, appEcho("Listo, te espero", 40)), "saved")
 
   assert.equal(theContact(db).ai_enabled, false)
-  assert.equal(theContact(db).ai_paused_at, null, "no 30-minute timer that would turn it back on")
+  assert.equal(theContact(db).ai_paused_at, null, "no timer that would turn it back on")
   assert.deepEqual(await shouldAIReply(db.client, CONTACT), {
     ok: false,
     reason: "contact_takeover",
   })
 })
 
-test("an ongoing pause restarts its 30 minutes with each message from the phone", async () => {
-  const twentyMinutesAgo = new Date(Date.now() - 20 * 60_000).toISOString()
-  const db = world({ contacts: [contact({ ai_enabled: false, ai_paused_at: twentyMinutesAgo })] })
+test("an ongoing pause restarts its clock with each message from the phone", async () => {
+  // Still inside the window, whatever the window is set to.
+  const halfwayThrough = new Date(
+    Date.now() - Math.floor((TAKEOVER_EXPIRY_MINUTES / 2) * 60_000)
+  ).toISOString()
+  const db = world({ contacts: [contact({ ai_enabled: false, ai_paused_at: halfwayThrough })] })
   await processBusinessAppEcho(db.client, appEcho("Te confirmo en un rato", 40))
-  assert.ok(Date.parse(theContact(db).ai_paused_at) > Date.parse(twentyMinutesAgo))
+  assert.ok(Date.parse(theContact(db).ai_paused_at) > Date.parse(halfwayThrough))
+  assert.deepEqual(await shouldAIReply(db.client, CONTACT), {
+    ok: false,
+    reason: "contact_takeover",
+  })
 })
 
 test("a customer saved twice: a person's message pauses both copies", async () => {

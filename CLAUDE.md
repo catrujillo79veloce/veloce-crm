@@ -92,7 +92,8 @@ Otras piezas:
   `[CronFollowups]`.
   Interruptores: `followup_auto_create`, `followup_digest_enabled`.
 - `should-reply.ts`: si alguien del equipo escribe desde el CRM, el bot se pausa
-  **30 minutos** con ese cliente (el reloj se reinicia con cada mensaje humano).
+  **15 minutos** con ese cliente (el reloj se reinicia con cada mensaje humano;
+  eran 30 hasta el 16-dic y el reinicio los volvía horas).
   El interruptor manual de la bandeja lo apaga sin límite (sin `ai_paused_at`).
 - `reply-guards.ts`: transcribe los audios que envía el equipo para que el bot
   los lea; si el cliente manda varios mensajes seguidos, solo responde la
@@ -114,8 +115,8 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
 
 - Entrada: `app/api/webhooks/telnyx/route.ts` → `lib/whatsapp/process-inbound.ts`
   (la misma lógica que el webhook de Meta). Lo que la tienda escribe desde la app
-  llega como eco (`lib/whatsapp/process-echo.ts`) y pausa el bot 30 min, en
-  todas las copias del contacto.
+  llega como eco (`lib/whatsapp/process-echo.ts`) y pausa el bot
+  `TAKEOVER_EXPIRY_MINUTES` (15 min), en todas las copias del contacto.
 - **Excepción: el saludo y el mensaje de ausencia automáticos de la app.** WhatsApp
   no los marca como automáticos; `lib/whatsapp/echo-kind.ts` los reconoce así:
   conversación que empieza (nada enviado en 24 h salvo otros automáticos), sale

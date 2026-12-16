@@ -95,7 +95,7 @@ test("window open on the 305: forwarded by the 305, bot paused on both copies, o
   // Telnyx's id of the forwarded reply, to learn later if it never arrived.
   assert.deepEqual(saved()[0].channel_metadata.telnyx_ids, ["tx-1"])
   assert.equal(saved()[0].channel_metadata.via, "admin_whatsapp_reply")
-  // Paused for 30 minutes (with a time), on both copies.
+  // Paused on a timer (with a time), not switched off, on both copies.
   assert.deepEqual(botOn(), [
     ["c1", false, true],
     ["c1-copy", false, true],

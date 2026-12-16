@@ -27,15 +27,25 @@ import type { createAdminClient } from "@/lib/supabase/admin"
  * quick voice notes from the inbox: one audio muted the bot for a week and the
  * customer's next question ("como puedo pagar?") went unanswered.
  *
- * Now 30 minutes. The clock restarts on every human message
+ * Then 30 minutes. The clock restarts on every human message
  * (pauseAIForContact rewrites ai_paused_at), so the bot never cuts into a
  * conversation someone is actively handling; once the person has moved on, the
  * bot picks the customer back up — reading what the asesor said.
  *
+ * Now 15 minutes, because the restart compounds: the shop answers from the
+ * phone several times across an afternoon and each message pushes the window
+ * out again, so 30 minutes on paper was hours in practice. Measured over the
+ * first five days on the 305, two thirds of the long silences were a clock
+ * restarted by a later shop message, not one 30-minute wait. When the window
+ * does expire the bot is fast — it answers the customer's next message in
+ * about 15 seconds — so the cost of shortening it is only the risk of
+ * answering on top of someone typing slowly, and that someone's own next
+ * message pushes the window out again anyway.
+ *
  * Switching the bot off by hand for a contact (the inbox toggle) is different:
  * it stores no timestamp and stays off until someone switches it back on.
  */
-export const TAKEOVER_EXPIRY_MINUTES = 30
+export const TAKEOVER_EXPIRY_MINUTES = 15
 
 export async function shouldAIReply(
   supabase: ReturnType<typeof createAdminClient>,
@@ -103,7 +113,7 @@ export async function shouldAIReply(
  * takeover clock.
  *
  * A timed pause never replaces a manual switch-off: writing to a customer the
- * bot was switched off for must not turn the bot back on 30 minutes later.
+ * bot was switched off for must not turn the bot back on when the timer ends.
  */
 export async function pauseAIForContact(
   supabase: ReturnType<typeof createAdminClient>,

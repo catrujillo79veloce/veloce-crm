@@ -29,7 +29,8 @@
 //      have 95 and 330. People's texts that fast or that repeated: 49 at most.
 //
 // Anything else counts as a person and pauses the bot. Wrongly pausing costs
-// what happened before this rule (the bot waits 30 min); wrongly not pausing
+// what happened before this rule (the bot waits out the takeover window);
+// wrongly not pausing
 // has the bot talk over someone from the shop, which rules 1 and 2 make
 // require a long reply typed or picked within 8 s of a brand-new customer's
 // first message. Photos, audios and files are always a person: their
