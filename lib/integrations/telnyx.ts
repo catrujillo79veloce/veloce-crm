@@ -230,6 +230,18 @@ export function sendTelnyxWhatsAppMedia(
   const media: Record<string, unknown> = { link }
   if (caption && kind !== "audio") media.caption = caption
   if (kind === "document" && filename) media.filename = filename
+  // `voice: true` on audio. Telnyx documents it as "true if voice message" and
+  // sets it in its own sample; we used to leave it out, reasoning that Meta's
+  // Cloud API has no such field and the voice-note bubble comes from the file
+  // being Ogg/Opus. That reasoning assumed Telnyx only passes the object
+  // through. The measurements say otherwise: audio NEVER arrives by this
+  // number, whatever the codec (mp4 refused with 40008 in 6 s, four times;
+  // Ogg/Opus accepted and then silent — no status webhook at all, never
+  // delivered), while an image from the very same storage bucket does arrive.
+  // So Telnyx treats audio differently somewhere, and this flag is the only
+  // documented input we were not giving it. Every audio this app sends is a
+  // voice note recorded in the inbox, so the flag is true for all of them.
+  if (kind === "audio") media.voice = true
   return sendTelnyx(to, { type: kind, [kind]: media })
 }
 
