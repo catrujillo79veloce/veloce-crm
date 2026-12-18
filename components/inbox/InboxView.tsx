@@ -43,12 +43,38 @@ export default function InboxView({
   teamMembers,
 }: InboxViewProps) {
   const [conversations, setConversations] = useState(initialConversations)
-  const [selectedContactId, setSelectedContactId] = useState<string | null>(
-    initialConversations[0]?.contact.id ?? null
-  )
+  // Starts empty on purpose, so the inbox opens on the LIST.
+  //
+  // On a phone the list and the thread share one screen (the list is
+  // `hidden md:flex` once something is selected), so auto-opening the newest
+  // conversation dropped the operator inside a single chat with the list
+  // hidden behind a back button. On 18 December that cost a morning: the shop
+  // opened the inbox on an Android phone, landed in the newest chat — which
+  // happened to hold exactly two messages — and reported that the CRM had lost
+  // every conversation but two. The server had sent all 500 of them.
+  //
+  // On a wide screen both panels are visible at once, so opening the newest
+  // conversation there is a convenience rather than a trap; the effect below
+  // restores it once the viewport is known.
+  const [selectedContactId, setSelectedContactId] = useState<string | null>(null)
+  const autoOpened = useRef(false)
   const [channelFilter, setChannelFilter] = useState<ChannelFilter>("all")
   const [syncing, setSyncing] = useState(false)
   const { markRead } = useInboxAlerts()
+
+  // On a wide screen, open the newest conversation once, after mount — only
+  // there is the list still visible beside it. Once, and never again: re-running
+  // this when a message arrives would yank the operator out of whatever chat
+  // they were reading and into the newest one.
+  useEffect(() => {
+    if (autoOpened.current) return
+    if (typeof window === "undefined" || !window.matchMedia) return
+    if (!window.matchMedia("(min-width: 768px)").matches) return
+    const newest = initialConversations[0]?.contact.id
+    if (!newest) return
+    autoOpened.current = true
+    setSelectedContactId((current) => current ?? newest)
+  }, [initialConversations])
 
   // Keep latest state accessible inside the realtime callback without
   // re-subscribing on every render.

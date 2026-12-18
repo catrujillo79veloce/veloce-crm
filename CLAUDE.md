@@ -128,6 +128,23 @@ Otras piezas:
   caracteres (Messenger 2.000); las respuestas largas se parten en varias.
 - Bandeja: `lib/inbox/conversations.ts` usa las funciones SQL
   `crm_inbox_conversations` y `crm_inbox_unread_count` (migración 007).
+  `crm_inbox_conversations` no tiene ventana de tiempo y no filtra fila por
+  fila: devuelve 0 filas (si `is_crm_team_member()` da falso) o exactamente
+  `min(p_limit, chats)`. **Nunca devuelve "unas pocas"**, así que una lista
+  corta nunca es culpa de la consulta — buscar en la pantalla, no en la base.
+- **En el celular la bandeja abre en la LISTA** (desde el 18-dic). Antes
+  `selectedContactId` arrancaba en el chat más reciente y, como en el celular
+  la lista es `hidden md:flex` cuando hay algo seleccionado, el operador caía
+  dentro de UN chat con la lista escondida tras el botón «Conversaciones». El
+  18-dic eso costó una mañana: Carlos abrió en Android, cayó en el chat más
+  nuevo —que tenía justo dos mensajes— y reportó que el CRM había perdido
+  todos los chats menos dos. El servidor le había mandado los 500 (medido: las
+  90 llamadas a la función devolvieron `content-range: 0-499/*`, cuatro de
+  ellas en el minuto exacto; las peticiones del propio celular devolvieron
+  `0-1/*`, o sea el hilo de dos mensajes). En pantalla ancha se sigue abriendo
+  el más reciente, una sola vez tras montar (`components/inbox/InboxView.tsx`).
+  Al diagnosticar «faltan chats», preguntar primero qué número gris sale bajo
+  «Bandeja de Entrada»: es `conversations.length` sin filtrar.
 - Notas de voz desde la bandeja: `components/inbox/MessageComposer.tsx` +
   `lib/inbox/voice-recording.ts`. **Desde el 17-dic graba Ogg/Opus**, que es el
   formato de las notas de voz de la propia app de WhatsApp. Chrome no sabe
@@ -339,6 +356,11 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
    actualizar variables en Vercel de `veloce-crm` y `veloce-cycling` (revisar
    también taller y contable) → redesplegar y probar → revocar la vieja. Después,
    volver privado el repositorio en GitHub.
+   **Hecho el 18-dic con ese mismo orden: la llave de OpenAI** (Whisper), que
+   había quedado escrita en texto plano en el PC de Carlos. Nueva llave con
+   límite estricto de 10 USD/mes, puesta en Vercel, probada con una nota de voz
+   real (el bot entendió y contestó el precio) y la vieja revocada. Falta la de
+   servicio de Supabase, que es la de arriba y la más delicada.
 2. **Número único, cabos sueltos:** nombres de los clientes del 305 (Telnyx no
    los manda en `message.received`; en curso, con la captura temporal);
    confirmar con tráfico que llegan las respuestas a clientes con número oculto;
@@ -376,7 +398,25 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
    una prueba de pausa, usar `Date.now()`.
    Revisiones completas: carpeta de notas compartidas de las sesiones
    (`revision-ronda2-2026-12-13.md`).
-3. **Estabilidad, parte delicada:** guardar el mensaje entrante antes de
+3. **Sesión caída: la bandeja se congela sin avisar** (visto el 18-dic, sin
+   arreglar). `middleware.ts` contesta una petición sin sesión con
+   `NextResponse.redirect` (307); un POST de *server action* sigue ese 307 con
+   método y cuerpo, aterriza en `/login`, cuyo bundle no tiene esa acción, y
+   Next reenvía el POST con el cuerpo en streaming — undici no puede repetir un
+   cuerpo así tras otro redirect y el reenvío falla: eso es el
+   `failed to forward action response [TypeError: fetch failed]` del log. Para
+   el operador no se ve nada: el `catch` de `resync` conserva la lista anterior
+   y la pastilla sigue diciendo «En vivo», así que puede estar leyendo una
+   lista vieja creyéndola al día. Arreglo propuesto: que el middleware conteste
+   401 a un POST de acción (ya lo hace para `isApi`) y que la pastilla muestre
+   el fallo. Pasó en el celular de Carlos el 18-dic a las 12:09 UTC (3 POST
+   fallidos). Aparte: un `POST /login` cada minuto, clavado en el segundo
+   :26.8–:27.2, contra `veloce-crm-ten.vercel.app` — es un repetidor externo y
+   sin cookies de una acción capturada (medido: 50 minutos seguidos sin una
+   sola petición a `/auth/v1/*`, y la cadencia aguantó dos cambios de
+   despliegue). Nunca llega a verificar una contraseña: es ruido en el log, no
+   un riesgo. Se quita dejando de exponer ese alias de Vercel.
+4. **Estabilidad, parte delicada:** guardar el mensaje entrante antes de
    transcribir/analizar y responder 500 si no se guardó; evitar citas dobles en la agenda (hoy se revisa y
    luego se inserta); pasar el bucket `crm-media` a privado con URLs firmadas;
    registrar el estado de entrega de los mensajes salientes por el número viejo
@@ -386,18 +426,18 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
    tienen varios leads abiertos (uno con 3; vienen de copias fusionadas) y
    unirlos cambia datos (preguntar a Carlos). Hasta
    entonces dos corridas del cron a la vez pueden duplicar un lead.
-4. **Velocidad, lo que falta:** doble verificación de sesión en `middleware.ts` y
+5. **Velocidad, lo que falta:** doble verificación de sesión en `middleware.ts` y
    `app/(crm)/layout.tsx`; imágenes sin optimizar; listas de leads sin límite.
-5. **Next.js:** 14.2.35 es el último 14 y sigue con avisos de seguridad; pasar a
+6. **Next.js:** 14.2.35 es el último 14 y sigue con avisos de seguridad; pasar a
    una versión mayor es una etapa aparte.
-6. **Limpieza:** unificar los tres webhooks y las tres rutas de envío (lógica
+7. **Limpieza:** unificar los tres webhooks y las tres rutas de envío (lógica
    copiada tres veces; hacerlo con pruebas de ruta primero); volcar el esquema
    real a migraciones (14 tablas no tienen migración) y generar tipos; borrar
    código muerto (`date-fns`, barrels sin uso, exports sin uso); 19 errores de
    lint y `eslint.ignoreDuringBuilds`; CI mínimo (lint, tsc, test); `.env.example`;
    tres pantallas de configuración que dicen "guardado" sin guardar; teléfono del
    operador repetido como valor por defecto en varios archivos.
-7. **Dudas abiertas para Carlos:** si cierran el 25 de diciembre y el 1 de enero; financiación (aún no
+8. **Dudas abiertas para Carlos:** si cierran el 25 de diciembre y el 1 de enero; financiación (aún no
    tiene).
 
 ## Sin verificar con tráfico real
