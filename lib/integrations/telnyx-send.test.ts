@@ -94,25 +94,23 @@ async function mediaBody(
   return sent
 }
 
-test("a voice note goes out as an audio link marked voice, with no caption", async () => {
+test("a voice note goes out as a bare audio link, with no caption", async () => {
   const body = await mediaBody("audio", "https://example.test/nota.ogg", "esto se cae")
   assert.equal(body.whatsapp_message.type, "audio")
-  assert.deepEqual(body.whatsapp_message.audio, {
-    link: "https://example.test/nota.ogg",
-    voice: true,
-  })
+  assert.deepEqual(body.whatsapp_message.audio, { link: "https://example.test/nota.ogg" })
   // WhatsApp has no caption on audio. It must not be sent — and the words must
   // not be quietly dropped either: lib/inbox/send-whatsapp.ts sends them as
   // their own message instead.
   assert.equal("caption" in body.whatsapp_message.audio, false)
   assert.equal("filename" in body.whatsapp_message.audio, false)
-  // `voice` used to be deliberately absent here, on the grounds that Meta's
-  // Cloud API has no such field. 18 December overturned that: audio does not
-  // arrive by this number in ANY codec, while an image from the same bucket
-  // does, so Telnyx is not merely passing the object through. It documents
-  // `voice` as "true if voice message" and sets it in its own sample, and it
-  // was the one documented input we withheld. See lib/integrations/telnyx.ts.
-  assert.equal(body.whatsapp_message.audio.voice, true)
+  // Telnyx documents a `voice` flag on its media object; we do not send it and
+  // that is now measured, not assumed. A note sent without it on 18 December
+  // arrived and the recipient confirmed it renders as a real voice note, play
+  // button and waveform included — the Ogg/Opus container is what produces the
+  // bubble, exactly as Meta's Cloud API (which has no such field) implies. It
+  // was added for a few hours that day while we wrongly believed audio never
+  // arrived; see the comment in lib/integrations/telnyx.ts before re-adding it.
+  assert.equal("voice" in body.whatsapp_message.audio, false)
 })
 
 test("the profile id rides along, or Telnyx answers 10004", async () => {

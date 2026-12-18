@@ -230,18 +230,15 @@ export function sendTelnyxWhatsAppMedia(
   const media: Record<string, unknown> = { link }
   if (caption && kind !== "audio") media.caption = caption
   if (kind === "document" && filename) media.filename = filename
-  // `voice: true` on audio. Telnyx documents it as "true if voice message" and
-  // sets it in its own sample; we used to leave it out, reasoning that Meta's
-  // Cloud API has no such field and the voice-note bubble comes from the file
-  // being Ogg/Opus. That reasoning assumed Telnyx only passes the object
-  // through. The measurements say otherwise: audio NEVER arrives by this
-  // number, whatever the codec (mp4 refused with 40008 in 6 s, four times;
-  // Ogg/Opus accepted and then silent — no status webhook at all, never
-  // delivered), while an image from the very same storage bucket does arrive.
-  // So Telnyx treats audio differently somewhere, and this flag is the only
-  // documented input we were not giving it. Every audio this app sends is a
-  // voice note recorded in the inbox, so the flag is true for all of them.
-  if (kind === "audio") media.voice = true
+  // No `voice` flag on audio, and that is now a settled answer rather than a
+  // guess. Telnyx documents the field as "true if voice message", so it looks
+  // like the way to get a voice-note bubble instead of a file attachment. It
+  // is not needed: the Ogg/Opus container alone produces the bubble. Measured
+  // on 18 December — a note sent with no flag arrived and the recipient
+  // confirmed it shows with the play button and the waveform. It was briefly
+  // sent (commit 3a788d1) on the mistaken belief that audio never arrived at
+  // all; it does arrive, just slowly. Do not add it back without a reason
+  // this evidence does not already cover.
   return sendTelnyx(to, { type: kind, [kind]: media })
 }
 

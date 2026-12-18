@@ -200,7 +200,7 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
   Menor, de antes: a una nota de voz de la bandeja que NO se entregó se le
   pone el "no le llegó" y encima la etiqueta con el `[ASESOR:]`, que sobra
   (el cliente no la oyó). Pendiente, sin daño medido.
-- **Audio por Telnyx: el mp4 no llega.** Las 4 notas de voz que han salido por
+- **Audio por Telnyx: el mp4 no llega, el Ogg/Opus sí.** Las 4 primeras notas de voz que salieron por
   el 305 (3 del 17-dic a clientes, 1 de prueba) fallaron las 4 con 40008
   ("Undeliverable", el error genérico de Telnyx). Eran `audio/mp4` (AAC), el
   mismo formato con el que salieron 60 notas por el número viejo sin un solo
@@ -210,35 +210,38 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
   a WhatsApp** — ese salto extra es donde se rompe el audio. No estaba roto
   "desde ayer": el 17-dic fue la primera vez que se mandó una nota de voz a un
   cliente del 305, así que llevaba callado desde el 11-dic.
-  **El 18-dic se probó con Ogg/Opus y tampoco llegó: el codec NO era la
-  causa.** Salió a las 8:34 (`audio/ogg`, mono, 55 KB, archivo verificado:
+  **El Ogg/Opus lo arregló: comprobado con tráfico real el 18-dic.** La nota
+  salió a las 8:34 (`audio/ogg`, mono, 55 KB; archivo verificado byte a byte:
   `OggS` + `OpusHead` v1 1 canal, servido con `Content-Type: audio/ogg` y HTTP
-  200), Telnyx la aceptó con id… y después **silencio absoluto**: ni
-  `message.sent` ni `message.finalized`, cero eventos en el log del webhook, y
-  nunca apareció ni en el WhatsApp del destinatario ni como enviada en la app
-  de la tienda. Dos fallas distintas, entonces: el mp4 lo rebotan en 6 s
-  (medido: enviado 23:56:56Z, falla anotada 23:57:02Z) y el Ogg se traga sin
-  decir nada. El control que sostiene el diagnóstico: **una PNG del mismo
-  bucket, por Telnyx, el mismo día (17-dic 19:01) sí llegó** — o sea que
-  Telnyx puede bajar archivos de nuestro almacenamiento; lo que no funciona es
-  el audio, y solo el audio. La ventana de 24 h estaba abierta (el cliente
-  había escrito a las 7:21).
-  Por eso, desde el 18-dic **sí se manda `voice: true`** en el objeto de audio
-  (`lib/integrations/telnyx.ts`). Se dejaba por fuera razonando que Meta no
-  tiene ese campo, pero ese razonamiento daba por hecho que Telnyx solo pasa el
-  objeto tal cual, y los datos dicen que no: Telnyx lo documenta como "true if
-  voice message" y lo pone en su propio ejemplo, y era el único dato
-  documentado que le estábamos negando. **Sin verificar con tráfico real.**
-  Descartado por ahora el plan B (subir el archivo a Telnyx y mandarlo por
+  200) y **llegó**, con su burbuja de nota de voz —botón de play y rayita de
+  sonido— confirmado por quien la recibió.
+  **Dos trampas que costaron una hora ese día, y que van a volver:**
+  1) **Tarda.** Tanto, que dimos el envío por fallido. No es instantánea como
+  un texto; no concluir nada antes de un buen rato.
+  2) **Telnyx NO avisa cuando un audio sí llega.** Medido: 95 minutos sin un
+  solo evento — ni `message.sent` ni `message.finalized`, cero líneas en el log
+  del webhook. Así que, para el audio, que no haya `channel_metadata.delivery`
+  **no prueba nada en ninguna dirección**: la única forma de saber si llegó es
+  preguntarle al que lo recibió. Por lo mismo la bandeja nunca podrá mostrar
+  "entregado" para un audio por Telnyx. Tampoco sirve consultarlo: Telnyx no
+  tiene GET de estado de mensaje, solo webhooks.
+  Tampoco apareció como enviada en la app WhatsApp Business de la tienda, y
+  eso **no significa que no haya salido**: con coexistencia, lo que manda el
+  CRM no necesariamente se ve en la app. Esa suposición fue el error del 18-dic.
+  El control que sostiene todo: **una PNG del mismo bucket, por Telnyx, el
+  mismo día (17-dic 19:01) sí llegó**. La ventana de 24 h estaba abierta.
+  **`voice: true` NO se manda, y ya está medido, no supuesto.** Telnyx
+  documenta el campo ("true if voice message") y lo pone en su propio ejemplo,
+  así que parece lo que hace falta para que salga como nota de voz en vez de
+  como archivo adjunto. No hace falta: el envase Ogg/Opus solo ya da la
+  burbuja. Estuvo puesto unas horas el 18-dic (commit 3a788d1, revertido)
+  mientras creíamos que el audio no llegaba nunca.
+  Descartado también el plan B (subir el archivo a Telnyx y mandarlo por
   `id`): su documentación menciona el `id` pero no publica el endpoint para
   subirlo — el único `/v2/whatsapp/media/{phone}/{id}` es para BAJAR media
-  entrante, y el esquema del objeto de audio ni siquiera tiene `id`. Tampoco
-  hay GET para consultar el estado de un mensaje: solo webhooks.
-  Vigilar:
+  entrante, y el esquema del objeto de audio ni siquiera tiene `id`.
+  Vigilar (sirve para los rechazos rápidos tipo mp4, no para saber si llegó):
   `select media_mime, count(*) filter (where channel_metadata ? 'delivery') as fallaron, count(*) from crm_interactions where media_type = 'audio' and direction = 'outbound' group by 1`.
-  Ojo: con el Ogg esa consulta da "sin falla" aunque no haya llegado, porque
-  Telnyx no reporta nada. Para el audio no basta con que no haya `delivery`:
-  hay que preguntarle a quien lo recibió.
 - **El texto escrito junto a una nota de voz ya no se pierde.** WhatsApp no
   tiene `caption` para audio: Meta y Telnyx lo botaban, y el CRM igual lo
   guardaba, así que el asesor leía en el hilo algo que el cliente nunca
@@ -465,20 +468,9 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
 
 ## Sin verificar con tráfico real
 
-**Lo primero sigue siendo una nota de voz desde la bandeja al 305, ahora con
-`voice: true`** (rama `nota-de-voz-campo-voice`). La prueba del 18-dic con
-Ogg/Opus ya se hizo y **falló**: ver arriba, "Audio por Telnyx". Lo que queda
-por saber es si el campo `voice` es lo que faltaba. Si tampoco llega, el campo
-no era, y entonces toca el ticket a soporte de Telnyx — con mucha mejor
-evidencia que la que había: el WABA, el 305, los ids de los 5 mensajes, los
-cuerpos completos de los 40008, el Ogg que aceptaron y nunca entregaron sin
-emitir un solo evento, y la PNG del mismo bucket que sí llegó como control.
-Cuatro preguntas: si `type:"audio"` por `link` está soportado en un número de
-coexistencia; si ellos bajan y resuben el archivo o solo pasan la URL; qué MIME
-le mandan a Meta; y por qué un mensaje aceptado con id no genera ni
-`message.sent` ni `message.finalized`. El plan B de mandar por `id` quedó
-descartado mientras no publiquen el endpoint para subir el archivo.
+La nota de voz desde la bandeja al 305 **ya está comprobada** (18-dic: salió,
+llegó y se ve como nota de voz). Lo que queda de esa familia: cuánto tarda
+exactamente, y la transcripción de esos audios.
 
-Sonido de las notas de voz enviadas desde la bandeja; transcripción de
-esos audios; caché del prompt; reconocimiento de reels compartidos; reserva de
-citas por el bot; respuesta a un aviso desde otro número.
+Caché del prompt; reconocimiento de reels compartidos; reserva de citas por el
+bot; respuesta a un aviso desde otro número.
