@@ -78,43 +78,80 @@ export async function sendInboxWhatsApp(
   // --- Send (media or text) ---
   const phone = contact.whatsapp_phone.replace("+", "")
   const via = { provider: route.provider }
+
+  const save = async (
+    body: string,
+    withMedia: InboxWhatsAppMessage["media"] | null,
+    sent: Awaited<ReturnType<typeof sendText>>
+  ): Promise<void> => {
+    const { error: saveError } = await db.from("crm_interactions").insert({
+      contact_id: contact.id,
+      type: "whatsapp_message",
+      direction: "outbound",
+      subject: null,
+      body,
+      media_url: withMedia?.url ?? null,
+      media_type: withMedia ? withMedia.kind : null,
+      media_mime: withMedia ? (withMedia.mime ?? null) : null,
+      team_member_id: teamMemberId,
+      channel_metadata: {
+        phone: contact.whatsapp_phone,
+        sent_by: teamMemberId,
+        provider: route.provider,
+        // So a later "not delivered" from Telnyx marks this message.
+        ...telnyxSendMetadata(route.provider, sent),
+      },
+      occurred_at: new Date().toISOString(),
+    })
+    if (saveError) {
+      // The message was sent, so this is still a success for the person.
+      console.error("[WhatsApp Send] Interaction creation failed:", saveError)
+    }
+  }
+
+  // A voice note carries no caption: WhatsApp has no such field for audio, so
+  // both Meta and Telnyx drop whatever was typed with it — and the CRM used to
+  // save those words anyway, which left the operator reading in the thread
+  // something the customer never received. Send them as their own message, the
+  // way the phone app does it. Text first: if it fails nothing else has gone
+  // out yet, so trying again is clean.
+  const typed = text.trim()
+  const textGoesSeparately = !!media && media.kind === "audio" && typed.length > 0
+  if (textGoesSeparately) {
+    const textResult = await sendText(phone, text, via)
+    if (!textResult.ok) {
+      return {
+        ok: false,
+        status: 502,
+        error: textResult.error ?? "Error al enviar el mensaje por WhatsApp",
+        errorCode: textResult.errorCode,
+      }
+    }
+    await save(text, null, textResult)
+  }
+
   const result = media
-    ? await sendMedia(phone, media.kind, media.url, text || undefined, media.filename, via)
+    ? await sendMedia(
+        phone,
+        media.kind,
+        media.url,
+        textGoesSeparately ? undefined : typed || undefined,
+        media.filename,
+        via
+      )
     : await sendText(phone, text, via)
 
   if (!result.ok) {
+    const failed = result.error ?? "Error al enviar el mensaje por WhatsApp"
     return {
       ok: false,
       status: 502,
-      error: result.error ?? "Error al enviar el mensaje por WhatsApp",
+      error: textGoesSeparately ? `El texto sí salió, pero el audio no: ${failed}` : failed,
       errorCode: result.errorCode,
     }
   }
 
-  // --- Save it in the conversation ---
-  const { error: saveError } = await db.from("crm_interactions").insert({
-    contact_id: contact.id,
-    type: "whatsapp_message",
-    direction: "outbound",
-    subject: null,
-    body: text,
-    media_url: media?.url ?? null,
-    media_type: media ? media.kind : null,
-    media_mime: media ? (media.mime ?? null) : null,
-    team_member_id: teamMemberId,
-    channel_metadata: {
-      phone: contact.whatsapp_phone,
-      sent_by: teamMemberId,
-      provider: route.provider,
-      // So a later "not delivered" from Telnyx marks this message.
-      ...telnyxSendMetadata(route.provider, result),
-    },
-    occurred_at: new Date().toISOString(),
-  })
-  if (saveError) {
-    // The message was sent, so this is still a success for the person.
-    console.error("[WhatsApp Send] Interaction creation failed:", saveError)
-  }
+  await save(textGoesSeparately ? "" : text, media ?? null, result)
 
   // --- A person is writing: pause the bot on every copy of this customer ---
   await Promise.all(

@@ -7,7 +7,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { sendTelnyxWhatsAppText } from "@/lib/integrations/telnyx"
+import { sendTelnyxWhatsAppMedia, sendTelnyxWhatsAppText } from "@/lib/integrations/telnyx"
 
 /** Run `body` with made-up Telnyx settings and a stand-in for fetch. */
 async function withFakeTelnyx(
@@ -59,4 +59,76 @@ test("Telnyx not answering in time is a failed send, like a network error", asyn
       assert.equal(result.error, "Error de red contactando a Telnyx")
     }
   )
+})
+
+// ---------------------------------------------------------------------------
+// What the media body actually looks like. Nothing checked this before, and the
+// four voice notes that WhatsApp refused on 17 December went out through here.
+// ---------------------------------------------------------------------------
+
+/** Send through the media path and hand back the body Telnyx received. */
+async function mediaBody(
+  kind: "image" | "video" | "audio" | "document",
+  link: string,
+  caption?: string,
+  filename?: string
+): Promise<Record<string, any>> {
+  let sent: Record<string, any> = {}
+  const savedProfile = process.env.TELNYX_MESSAGING_PROFILE_ID
+  process.env.TELNYX_MESSAGING_PROFILE_ID = "profile-1"
+  try {
+    await withFakeTelnyx(
+      async (_url, init) => {
+        sent = JSON.parse(String(init.body))
+        return new Response(JSON.stringify({ data: { id: "msg-1" } }), { status: 200 })
+      },
+      async () => {
+        const r = await sendTelnyxWhatsAppMedia("+573001110030", kind, link, caption, filename)
+        assert.equal(r.ok, true)
+      }
+    )
+  } finally {
+    if (savedProfile === undefined) delete process.env.TELNYX_MESSAGING_PROFILE_ID
+    else process.env.TELNYX_MESSAGING_PROFILE_ID = savedProfile
+  }
+  return sent
+}
+
+test("a voice note goes out as a bare audio link, with no caption", async () => {
+  const body = await mediaBody("audio", "https://example.test/nota.ogg", "esto se cae")
+  assert.equal(body.whatsapp_message.type, "audio")
+  assert.deepEqual(body.whatsapp_message.audio, { link: "https://example.test/nota.ogg" })
+  // WhatsApp has no caption on audio. It must not be sent — and the words must
+  // not be quietly dropped either: lib/inbox/send-whatsapp.ts sends them as
+  // their own message instead.
+  assert.equal("caption" in body.whatsapp_message.audio, false)
+  assert.equal("filename" in body.whatsapp_message.audio, false)
+  // Telnyx documents a `voice` flag on its media object, but Meta's Cloud API
+  // has no such field — the voice-note bubble comes from the file being
+  // Ogg/Opus. We deliberately do not send it; if the bubble ever comes out
+  // wrong, that flag is the first thing to try.
+  assert.equal("voice" in body.whatsapp_message.audio, false)
+})
+
+test("the profile id rides along, or Telnyx answers 10004", async () => {
+  const body = await mediaBody("audio", "https://example.test/nota.ogg")
+  assert.equal(body.messaging_profile_id, "profile-1")
+  assert.equal(body.from, "+15550000000")
+  assert.equal(body.to, "+573001110030")
+})
+
+test("a photo keeps its caption and a document its filename", async () => {
+  const photo = await mediaBody("image", "https://example.test/bici.jpg", "La Colnago")
+  assert.deepEqual(photo.whatsapp_message.image, {
+    link: "https://example.test/bici.jpg",
+    caption: "La Colnago",
+  })
+
+  const doc = await mediaBody("document", "https://example.test/c.pdf", "Cotización", "c.pdf")
+  assert.equal(doc.whatsapp_message.document.filename, "c.pdf")
+  assert.equal(doc.whatsapp_message.document.caption, "Cotización")
+
+  const video = await mediaBody("video", "https://example.test/v.mp4", "Mira")
+  assert.equal(video.whatsapp_message.video.caption, "Mira")
+  assert.equal("filename" in video.whatsapp_message.video, false)
 })

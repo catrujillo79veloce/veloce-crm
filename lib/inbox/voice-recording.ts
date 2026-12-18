@@ -1,16 +1,25 @@
 // Helpers for recording a voice note in the inbox composer.
 //
-// WhatsApp only accepts a few audio containers (AAC/MP4, OGG-Opus, MP3, AMR).
-// Browsers differ in what MediaRecorder can produce: Safari/iPad and recent
-// Chrome record audio/mp4, Firefox records audio/ogg, and older Chrome only
-// records audio/webm — which WhatsApp rejects. We pick the first container the
-// browser supports that the channel will accept, and refuse to record otherwise
-// rather than sending something the customer never receives.
-
+// WhatsApp only accepts a few audio containers (OGG-Opus, AAC/MP4, MP3, AMR)
+// and browsers differ in what MediaRecorder can produce. We used to prefer
+// audio/mp4 (AAC): Meta accepted it, but WhatsApp refused every one of them
+// through Telnyx on the shop's 305 — four sends on 17 December, four 40008s,
+// while a PNG from the same bucket went through fine. Ogg/Opus is what
+// WhatsApp's own app uses for voice notes, so that is what we send now.
+//
+// Chrome cannot *write* an Ogg file (isTypeSupported("audio/ogg") is false on
+// Chromium, measured on the shop's own browser), but it can write the Opus
+// packets an Ogg file is made of, inside a WebM envelope. So we record
+// audio/webm;codecs=opus and swap the envelope afterwards — see
+// lib/inbox/webm-to-ogg.ts. Firefox writes Ogg directly and needs no swap.
+// Safari can only produce mp4, which stays last: it is the broken-on-305 route,
+// but on that browser it is the only route there is.
 export const VOICE_MIME_CANDIDATES = [
+  "audio/ogg;codecs=opus",
+  "audio/webm;codecs=opus",
+  "audio/webm",
   "audio/mp4;codecs=mp4a.40.2",
   "audio/mp4",
-  "audio/ogg;codecs=opus",
 ] as const
 
 /** First recording format this browser supports that WhatsApp accepts. */
@@ -31,6 +40,18 @@ export function pickVoiceMime(
 export function baseMime(mime: string): string {
   return mime.split(";")[0].trim().toLowerCase()
 }
+
+/**
+ * True when what the browser recorded has to be re-wrapped before sending.
+ * WebM holds the right audio in the wrong envelope; everything else we record
+ * is already a container WhatsApp accepts.
+ */
+export function needsOggRemux(mime: string): boolean {
+  return baseMime(mime) === "audio/webm"
+}
+
+/** What the file becomes once a WebM recording has been re-wrapped. */
+export const OGG_MIME = "audio/ogg"
 
 export function voiceFilename(mime: string, now: Date = new Date()): string {
   const ext = baseMime(mime) === "audio/ogg" ? "ogg" : "m4a"

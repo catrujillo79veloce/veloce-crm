@@ -129,8 +129,18 @@ Otras piezas:
 - Bandeja: `lib/inbox/conversations.ts` usa las funciones SQL
   `crm_inbox_conversations` y `crm_inbox_unread_count` (migración 007).
 - Notas de voz desde la bandeja: `components/inbox/MessageComposer.tsx` +
-  `lib/inbox/voice-recording.ts` (graba mp4/AAC u ogg/opus; webm no sirve para
-  WhatsApp).
+  `lib/inbox/voice-recording.ts`. **Desde el 17-dic graba Ogg/Opus**, que es el
+  formato de las notas de voz de la propia app de WhatsApp. Chrome no sabe
+  *escribir* un .ogg (`isTypeSupported("audio/ogg")` da falso; medido en el
+  navegador de la tienda), pero sí sabe escribir los paquetes Opus que lleva
+  dentro, en envase WebM: se graba `audio/webm;codecs=opus` y
+  `lib/inbox/webm-to-ogg.ts` le cambia el envase antes de subirlo — no se
+  recomprime nada, los bytes del audio pasan intactos (12 ms para 2 segundos;
+  comprobado de punta a punta: una grabación real de Chrome re-envasada y
+  decodificada por el propio Opus de Chrome da la misma duración y el mismo
+  tono). Se graba en mono a propósito: WhatsApp acepta Ogg/Opus "mono input
+  only". Firefox escribe Ogg directo y no necesita el cambio; Safari solo puede
+  mp4 y queda de último (ver abajo por qué eso falla en el 305).
 
 ## WhatsApp: un solo número (desde el 11 de diciembre de 2026)
 
@@ -173,6 +183,28 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
   Menor, de antes: a una nota de voz de la bandeja que NO se entregó se le
   pone el "no le llegó" y encima la etiqueta con el `[ASESOR:]`, que sobra
   (el cliente no la oyó). Pendiente, sin daño medido.
+- **Audio por Telnyx: el mp4 no llega.** Las 4 notas de voz que han salido por
+  el 305 (3 del 17-dic a clientes, 1 de prueba) fallaron las 4 con 40008
+  ("Undeliverable", el error genérico de Telnyx). Eran `audio/mp4` (AAC), el
+  mismo formato con el que salieron 60 notas por el número viejo sin un solo
+  fallo, y del mismo bucket del que una PNG sí llegó por Telnyx ese mismo día.
+  La diferencia es de arquitectura: Meta manda su propio robot a traer el
+  archivo del enlace, mientras que **Telnyx lo descarga él y lo vuelve a subir
+  a WhatsApp** — ese salto extra es donde se rompe el audio. No estaba roto
+  "desde ayer": el 17-dic fue la primera vez que se mandó una nota de voz a un
+  cliente del 305, así que llevaba callado desde el 11-dic. Arreglo: grabar
+  Ogg/Opus (ver arriba). Telnyx documenta un campo `voice` en su objeto de
+  media, pero la Cloud API de Meta no tiene tal campo — la burbuja de nota de
+  voz sale de que el archivo sea Ogg/Opus — así que **no se manda**; si la
+  burbuja sale como archivo adjunto en vez de nota de voz, ese campo es lo
+  primero que hay que probar. Vigilar:
+  `select media_mime, count(*) filter (where channel_metadata ? 'delivery') as fallaron, count(*) from crm_interactions where media_type = 'audio' and direction = 'outbound' group by 1`.
+- **El texto escrito junto a una nota de voz ya no se pierde.** WhatsApp no
+  tiene `caption` para audio: Meta y Telnyx lo botaban, y el CRM igual lo
+  guardaba, así que el asesor leía en el hilo algo que el cliente nunca
+  recibió. Ahora sale como mensaje aparte, primero el texto y después el audio
+  (si el texto falla no ha salido nada y reintentar es limpio), y quedan dos
+  filas, como lo ve el cliente. La foto y el video siguen llevando su caption.
 - **Excepción: el saludo y el mensaje de ausencia automáticos de la app.** WhatsApp
   no los marca como automáticos; `lib/whatsapp/echo-kind.ts` los reconoce así:
   conversación que empieza (nada enviado en 24 h salvo otros automáticos), sale
@@ -370,6 +402,17 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
 
 ## Sin verificar con tráfico real
 
-Entrega y sonido de las notas de voz enviadas desde la bandeja; transcripción de
+**Lo primero: una nota de voz desde la bandeja a un cliente del 305** (rama
+`notas-de-voz-ogg`). Todo lo demás del arreglo está comprobado — el Ogg lo
+decodifica el propio Chrome, 551 pruebas pasan — pero lo único que no se puede
+saber sin mandar una es si Telnyx y Meta aceptan el Ogg/Opus donde rechazaban
+el mp4. Si vuelve a dar 40008: abrir ticket con soporte de Telnyx (el WABA, el
+305, los ids de los 4 mensajes y los cuerpos completos del error) con tres
+preguntas: si `type:"audio"` por `link` está soportado en un número de
+coexistencia, si ellos bajan y resuben el archivo o solo pasan la URL, y qué
+MIME le mandan a Meta; plan B, subir el archivo a Telnyx y mandarlo por `id` en
+vez de por `link`.
+
+Sonido de las notas de voz enviadas desde la bandeja; transcripción de
 esos audios; caché del prompt; reconocimiento de reels compartidos; reserva de
 citas por el bot; respuesta a un aviso desde otro número.

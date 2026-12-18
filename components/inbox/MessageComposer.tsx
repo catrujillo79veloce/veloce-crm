@@ -30,7 +30,10 @@ import {
   baseMime,
   voiceFilename,
   formatDuration,
+  needsOggRemux,
+  OGG_MIME,
 } from "@/lib/inbox/voice-recording"
+import { webmOpusToOgg } from "@/lib/inbox/webm-to-ogg"
 
 const MAX_VOICE_SECONDS = 300
 import type {
@@ -228,8 +231,25 @@ export default function MessageComposer({
     async (blob: Blob, mime: string) => {
       setUploading(true)
       try {
-        const type = baseMime(mime)
-        const file = new File([blob], voiceFilename(type), { type })
+        let type = baseMime(mime)
+        let payload: BlobPart = blob
+        if (needsOggRemux(type)) {
+          // Chrome records the right audio in the wrong envelope. Swap it for
+          // an Ogg one here, before the upload, so what reaches the customer is
+          // the format WhatsApp uses for voice notes. Nothing is re-encoded.
+          const remuxed = webmOpusToOgg(new Uint8Array(await blob.arrayBuffer()))
+          if (!remuxed.ok) {
+            setError(
+              `No se pudo preparar la nota de voz (${remuxed.reason}). Mándala desde el celular de la tienda.`
+            )
+            return
+          }
+          // Copied into a fresh array so its type is a plain ArrayBuffer view,
+          // which is what Blob takes. A voice note is a few hundred KB.
+          payload = new Uint8Array(remuxed.data)
+          type = OGG_MIME
+        }
+        const file = new File([payload], voiceFilename(type), { type })
         const fd = new FormData()
         fd.append("file", file)
         fd.append("contactId", contact.id)
@@ -280,7 +300,14 @@ export default function MessageComposer({
     }
     let stream: MediaStream
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      // Mono on purpose: WhatsApp accepts Ogg/Opus "mono input only", and a
+      // stereo file is what a laptop or a virtual device would hand us. A phone
+      // mic is mono anyway, so this costs nothing and halves the file. "ideal"
+      // rather than a hard requirement: a device that can only do stereo should
+      // still be able to record.
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: { ideal: 1 } },
+      })
     } catch {
       setError("No hay permiso para usar el micrófono. Actívalo en el navegador e intenta de nuevo.")
       return
