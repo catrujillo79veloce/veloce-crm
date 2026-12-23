@@ -3,7 +3,7 @@ import { getCatalogBlocks } from "./catalog-context"
 import { getCampaignsBlock } from "./campaigns"
 import { getPaymentBlock } from "./payments"
 import { getAgendaBlock } from "./agenda"
-import { CHAT_MODEL } from "./models"
+import { CHAT_FALLBACK_MODEL, CHAT_MODEL, chatRequestOptions } from "./models"
 
 const VELOCE_SYSTEM_PROMPT = `Eres el asistente virtual de Veloce, una tienda de bicicletas premium ubicada en Medellin, Colombia. Eres amigable, experto en ciclismo, y tu objetivo es VENDER. Manejas objeciones con habilidad y siempre buscas cerrar la venta o agendar una visita a la tienda.
 
@@ -303,17 +303,36 @@ export async function generateAgentResponse(
         : m
     )
 
-    const response = await anthropic.messages.create({
-      model: CHAT_MODEL,
-      // Room for a full spec answer (rule 10/10b); short replies stay short.
-      max_tokens: 700,
-      // Fast-chat config: Sonnet 4.6 defaults to effort "high" (slower + pricier).
-      // For short WhatsApp/IG sales replies we want snappy, cheap responses.
-      thinking: { type: "disabled" },
-      output_config: { effort: "low" },
-      system: systemPrompt,
-      messages,
-    })
+    const ask = (model: string) =>
+      anthropic.messages.create({
+        model,
+        // Room for a full spec answer (rule 10/10b); short replies stay short.
+        max_tokens: 700,
+        // Fast-chat config (see chatRequestOptions): no up-front thinking and
+        // low effort, for snappy and cheap WhatsApp/IG replies.
+        ...(chatRequestOptions(model) as unknown as Pick<
+          Anthropic.MessageCreateParamsNonStreaming,
+          "thinking"
+        >),
+        system: systemPrompt,
+        messages,
+      } as Anthropic.MessageCreateParamsNonStreaming)
+
+    let response: Anthropic.Message
+    try {
+      response = await ask(CHAT_MODEL)
+    } catch (error) {
+      // A 400 from the new model means it rejected the request shape, not that
+      // Anthropic is down: answer with the previous model instead of going
+      // silent, and log loudly so the swap gets fixed.
+      const status = (error as { status?: number })?.status
+      if (status !== 400 || CHAT_MODEL === CHAT_FALLBACK_MODEL) throw error
+      console.error(
+        `[AI Agent] ${CHAT_MODEL} rejected the request (400); retrying with ${CHAT_FALLBACK_MODEL}:`,
+        error
+      )
+      response = await ask(CHAT_FALLBACK_MODEL)
+    }
 
     const textBlock = response.content.find((block) => block.type === "text")
     return textBlock?.text ?? "Hola! Soy el asistente de Veloce. En que te puedo ayudar?"
