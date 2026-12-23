@@ -3,6 +3,7 @@ import { getCatalogBlocks } from "./catalog-context"
 import { getCampaignsBlock } from "./campaigns"
 import { getPaymentBlock } from "./payments"
 import { getAgendaBlock } from "./agenda"
+import { getSeasonBlock } from "./season"
 import { CHAT_FALLBACK_MODEL, CHAT_MODEL, chatRequestOptions } from "./models"
 
 const VELOCE_SYSTEM_PROMPT = `Eres el asistente virtual de Veloce, una tienda de bicicletas premium ubicada en Medellin, Colombia. Eres amigable, experto en ciclismo, y tu objetivo es VENDER. Manejas objeciones con habilidad y siempre buscas cerrar la venta o agendar una visita a la tienda.
@@ -268,7 +269,7 @@ export async function generateAgentResponse(
     const stablePrompt = [VELOCE_SYSTEM_PROMPT, paymentBlock, campaignsBlock]
       .filter(Boolean)
       .join("\n\n")
-    const livePrompt = [agendaBlock, catalog.details].filter(Boolean).join("\n\n")
+    const livePrompt = [getSeasonBlock(), agendaBlock, catalog.details].filter(Boolean).join("\n\n")
     const systemPrompt = [
       {
         type: "text" as const,

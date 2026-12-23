@@ -1,0 +1,42 @@
+// Tests for the holiday block.   npm test
+
+import { test } from "node:test"
+import assert from "node:assert/strict"
+
+import { getSeasonBlock } from "@/lib/ai/season"
+
+// Noon in Colombia (UTC-5) on the given date.
+const at = (ymd: string) => new Date(`${ymd}T17:00:00Z`)
+
+test("23-dic: Christmas greeting and tomorrow's special hours", () => {
+  const b = getSeasonBlock(at("2026-12-23"))
+  assert.ok(b.includes("Feliz Navidad"))
+  assert.ok(b.includes("10:00 AM a 5:00 PM"))
+  assert.ok(b.includes("2026-12-24"))
+})
+
+test("23-dic also tells that 25-dic is closed and 26-dic is unconfirmed", () => {
+  const b = getSeasonBlock(at("2026-12-23"))
+  assert.ok(b.includes("NO abre (es festivo"))
+  assert.ok(b.includes("asesor les confirma"))
+})
+
+test("past days drop out of the block", () => {
+  assert.ok(!getSeasonBlock(at("2026-12-25")).includes("5:00 PM"))
+  assert.ok(!getSeasonBlock(at("2026-12-27")).includes("HORARIO ESPECIAL"))
+})
+
+test("27 to 29-dic: no greeting yet", () => {
+  assert.equal(getSeasonBlock(at("2026-12-28")), "")
+})
+
+test("from 30-dic to 1-ene it wishes a happy new year", () => {
+  const b = getSeasonBlock(at("2026-12-30"))
+  assert.ok(b.includes("Feliz Año Nuevo"))
+  assert.ok(!b.includes("Feliz Navidad"))
+  assert.ok(getSeasonBlock(at("2027-01-01")).includes("Feliz Año Nuevo"))
+})
+
+test("after 1-ene the block disappears by itself", () => {
+  assert.equal(getSeasonBlock(at("2027-01-02")), "")
+})
