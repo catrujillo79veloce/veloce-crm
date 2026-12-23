@@ -15,6 +15,7 @@ const SPECIAL_DAYS: Record<string, string> = {
   "2026-12-25": "la tienda NO abre (es festivo, Navidad)",
   "2026-12-26":
     "todavia no esta confirmado si la tienda abre; si preguntan por ese dia, di que un asesor les confirma el horario",
+  "2027-01-01": "la tienda NO abre (es festivo, Ano Nuevo)",
 }
 
 export function getSeasonBlock(now: Date = new Date()): string {

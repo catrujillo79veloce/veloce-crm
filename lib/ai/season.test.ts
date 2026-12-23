@@ -23,11 +23,13 @@ test("23-dic also tells that 25-dic is closed and 26-dic is unconfirmed", () => 
 
 test("past days drop out of the block", () => {
   assert.ok(!getSeasonBlock(at("2026-12-25")).includes("5:00 PM"))
-  assert.ok(!getSeasonBlock(at("2026-12-27")).includes("HORARIO ESPECIAL"))
+  assert.ok(!getSeasonBlock(at("2026-12-27")).includes("2026-12-26"))
 })
 
-test("27 to 29-dic: no greeting yet", () => {
-  assert.equal(getSeasonBlock(at("2026-12-28")), "")
+test("27 to 29-dic: no greeting yet, only the 1-ene closing", () => {
+  const b = getSeasonBlock(at("2026-12-28"))
+  assert.ok(!b.includes("SALUDO"))
+  assert.ok(b.includes("2027-01-01"))
 })
 
 test("from 30-dic to 1-ene it wishes a happy new year", () => {
@@ -35,6 +37,7 @@ test("from 30-dic to 1-ene it wishes a happy new year", () => {
   assert.ok(b.includes("Feliz Año Nuevo"))
   assert.ok(!b.includes("Feliz Navidad"))
   assert.ok(getSeasonBlock(at("2027-01-01")).includes("Feliz Año Nuevo"))
+  assert.ok(b.includes("2027-01-01") && b.includes("Ano Nuevo)"))
 })
 
 test("after 1-ene the block disappears by itself", () => {
