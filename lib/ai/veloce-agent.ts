@@ -322,13 +322,15 @@ export async function generateAgentResponse(
     try {
       response = await ask(CHAT_MODEL)
     } catch (error) {
-      // A 400 from the new model means it rejected the request shape, not that
-      // Anthropic is down: answer with the previous model instead of going
-      // silent, and log loudly so the swap gets fixed.
+      // A 400 (request shape the new model rejects) or 404 (model id not
+      // found) is a problem with the swap, not an Anthropic outage: answer
+      // with the previous model instead of going silent, and log loudly.
       const status = (error as { status?: number })?.status
-      if (status !== 400 || CHAT_MODEL === CHAT_FALLBACK_MODEL) throw error
+      if ((status !== 400 && status !== 404) || CHAT_MODEL === CHAT_FALLBACK_MODEL) {
+        throw error
+      }
       console.error(
-        `[AI Agent] ${CHAT_MODEL} rejected the request (400); retrying with ${CHAT_FALLBACK_MODEL}:`,
+        `[AI Agent] ${CHAT_MODEL} rejected the request (${status}); retrying with ${CHAT_FALLBACK_MODEL}:`,
         error
       )
       response = await ask(CHAT_FALLBACK_MODEL)
