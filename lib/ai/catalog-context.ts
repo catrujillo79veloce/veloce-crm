@@ -19,7 +19,11 @@
 
 import { createAdminClient } from "@/lib/supabase/admin"
 import { isSendablePhotoUrl } from "@/lib/ai/product-photo"
-import { formatWebCatalogLines, getWebProducts } from "@/lib/ai/web-catalog"
+import {
+  formatWebCatalogLines,
+  formatWebCatalogParts,
+  getWebProducts,
+} from "@/lib/ai/web-catalog"
 
 interface DbLine {
   category: string
@@ -162,6 +166,46 @@ export async function getCatalogBlock(query = ""): Promise<string> {
 
   if (lines.length === 0) return ""
   return `## CATALOGO ACTUAL (precios reales, los mismos de bicicletasveloce.com; usa SIEMPRE estos datos)\n${lines.join("\n")}`
+}
+
+export const CATALOG_HEADER =
+  "## CATALOGO ACTUAL (precios reales, los mismos de bicicletasveloce.com; usa SIEMPRE estos datos)"
+export const DETAIL_HEADER =
+  "## DETALLE DE LOS PRODUCTOS DE ESTA CONVERSACION (ficha completa de productos del CATALOGO ACTUAL; es su \"Detalle\")"
+
+/**
+ * The catalog split for prompt caching. `list` is the same for every
+ * conversation (one line per product, plus the services), so the API can cache
+ * it between replies; `details` carries the spec sheets of the products this
+ * conversation mentions and changes from chat to chat.
+ */
+export async function getCatalogBlocks(
+  query = ""
+): Promise<{ list: string; details: string }> {
+  const [webProducts, dbLines] = await Promise.all([
+    getWebProducts(),
+    getDbLines(),
+  ])
+
+  const lines: string[] = []
+  let details: string[] = []
+  if (webProducts.length > 0) {
+    const parts = formatWebCatalogParts(webProducts, query)
+    lines.push(...parts.lines)
+    details = parts.details
+    lines.push(
+      ...dbLines
+        .filter((l) => SERVICE_CATEGORIES.has(l.category))
+        .map((l) => l.line)
+    )
+  } else {
+    lines.push(...dbLines.map((l) => l.line))
+  }
+
+  return {
+    list: lines.length > 0 ? `${CATALOG_HEADER}\n${lines.join("\n")}` : "",
+    details: details.length > 0 ? `${DETAIL_HEADER}\n${details.join("\n")}` : "",
+  }
 }
 
 /** Invalidate the cache (call after a product update if needed). */

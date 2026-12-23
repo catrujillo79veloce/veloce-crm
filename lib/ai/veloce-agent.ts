@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk"
-import { getCatalogBlock } from "./catalog-context"
+import { getCatalogBlocks } from "./catalog-context"
 import { getCampaignsBlock } from "./campaigns"
 import { getPaymentBlock } from "./payments"
 import { getAgendaBlock } from "./agenda"
@@ -236,7 +236,7 @@ export async function generateAgentResponse(
   try {
     // Build messages with conversation history (last 10 messages for context)
     const recentHistory = conversationHistory.slice(-10)
-    const messages: { role: "user" | "assistant"; content: string }[] = [
+    const plain: { role: "user" | "assistant"; content: string }[] = [
       ...recentHistory,
       { role: "user", content: userMessage },
     ]
@@ -244,31 +244,64 @@ export async function generateAgentResponse(
     // Inject the live product catalog so the bot quotes real prices.
     // The products this conversation mentions get their full spec sheet;
     // the rest of the catalog stays as one line per product.
-    const conversationText = messages
+    const conversationText = plain
       .slice(-6)
       .map((m) => m.content)
       .join("\n")
-    const [catalogBlock, campaignsBlock, paymentBlock, agendaBlock] =
+    const [catalog, campaignsBlock, paymentBlock, agendaBlock] =
       await Promise.all([
-        getCatalogBlock(conversationText),
+        getCatalogBlocks(conversationText),
         getCampaignsBlock(),
         getPaymentBlock(),
         getAgendaBlock(conversationText),
       ])
-    // Two blocks so the stable part (rules, payments, campaigns) is cached by
-    // the API between replies; the agenda and catalog change per conversation.
+
+    // Prompt caching. Every reply used to re-send the whole catalog at full
+    // price because it sat after the cache point; now the order runs from
+    // what never changes to what changes on every message:
+    //   1. rules + payments + campaigns   (cached)
+    //   2. one-line catalog               (cached; same for every customer)
+    //   3. agenda + spec sheets of the products in this chat (not cached)
+    //   4. the conversation, cached up to the last message already answered,
+    //      so the next reply in the same chat reads the history from cache.
+    // Cached reads cost a tenth of normal input, and the cache lasts 5 minutes.
     const stablePrompt = [VELOCE_SYSTEM_PROMPT, paymentBlock, campaignsBlock]
       .filter(Boolean)
       .join("\n\n")
-    const livePrompt = [agendaBlock, catalogBlock].filter(Boolean).join("\n\n")
+    const livePrompt = [agendaBlock, catalog.details].filter(Boolean).join("\n\n")
     const systemPrompt = [
       {
         type: "text" as const,
         text: stablePrompt,
         cache_control: { type: "ephemeral" as const },
       },
+      ...(catalog.list
+        ? [
+            {
+              type: "text" as const,
+              text: catalog.list,
+              cache_control: { type: "ephemeral" as const },
+            },
+          ]
+        : []),
       ...(livePrompt ? [{ type: "text" as const, text: livePrompt }] : []),
     ]
+
+    const lastIdx = plain.length - 1
+    const messages = plain.map((m, i) =>
+      i === lastIdx - 1 && m.content.trim()
+        ? {
+            role: m.role,
+            content: [
+              {
+                type: "text" as const,
+                text: m.content,
+                cache_control: { type: "ephemeral" as const },
+              },
+            ],
+          }
+        : m
+    )
 
     const response = await anthropic.messages.create({
       model: CHAT_MODEL,

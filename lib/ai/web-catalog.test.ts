@@ -9,6 +9,7 @@ import assert from "node:assert/strict"
 
 import {
   formatWebCatalogLines,
+  formatWebCatalogParts,
   formatWebProductDetail,
   formatWebProductLine,
   parseProductsFromHtml,
@@ -102,4 +103,13 @@ test("only the products in the conversation get a Detalle line", () => {
   assert.equal(lines.length, 4)
   assert.equal(lines.filter((l) => l.includes("\n  Detalle:")).length, 1)
   assert.ok(lines[0].includes("Detalle: La hermana de la Dogma."))
+})
+
+test("the cacheable catalog list is the same whatever the customer asks", () => {
+  const a = formatWebCatalogParts(products, "me interesa la pinarello f7")
+  const b = formatWebCatalogParts(products, "hola, tienen cascos?")
+  assert.deepEqual(a.lines, b.lines)
+  assert.ok(a.lines.every((l) => !l.includes("Detalle:")))
+  assert.equal(a.details.length, 1)
+  assert.ok(a.details[0].includes("Detalle: La hermana de la Dogma."))
 })

@@ -358,3 +358,24 @@ export function formatWebCatalogLines(
     return detail ? `${line}\n  Detalle: ${detail}` : line
   })
 }
+
+/**
+ * The same catalog split in two, so the prompt can cache the part that does
+ * not change between conversations:
+ *   - `lines`: one line per product, identical for every customer (cacheable);
+ *   - `details`: the full spec sheet of the products this conversation is about.
+ */
+export function formatWebCatalogParts(
+  products: WebProduct[],
+  query: string
+): { lines: string[]; details: string[] } {
+  const detailed = new Set(pickRelevantProducts(products, query))
+  const lines = products.map((p) => formatWebProductLine(p))
+  const details: string[] = []
+  for (const p of products) {
+    if (!detailed.has(p)) continue
+    const detail = formatWebProductDetail(p, query)
+    if (detail) details.push(`- ${webProductName(p)}\n  Detalle: ${detail}`)
+  }
+  return { lines, details }
+}
