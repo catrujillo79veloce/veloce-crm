@@ -116,16 +116,31 @@ export async function isLatestInbound(
     .eq("type", type)
     .eq("direction", "inbound")
     .order("occurred_at", { ascending: false })
-    .limit(5)
+    .limit(20)
   if (error || !data?.length) return true
-  const newest = newestMessage(data as InboundRow[])
-  if (!newest.channel_message_id || newest.channel_message_id === messageId) return true
-  // A newer message exists. Leave the reply to its run only if that run has
-  // something to answer (text, voice note or photo); a trailing sticker or
-  // reaction would otherwise leave the customer with no reply at all.
-  const answerable =
-    !!newest.body || newest.media_type === "audio" || newest.media_type === "image"
-  return !answerable
+  const rows = data as InboundRow[]
+  const newest = newestMessage(rows)
+  if (!newest.channel_message_id) return true
+  // The newest message's run answers, unless it is something the bot cannot
+  // answer (a video, sticker or reaction) sent together with something it can
+  // (a text, voice note or photo in the last minute): then the run of the
+  // newest of those answers instead. Exactly one run replies to a burst.
+  // Until 24-dic every earlier run answered when the burst ended in a video,
+  // so 3 photos + a video got 3 replies.
+  let target = newest
+  if (!isAnswerable(newest)) {
+    const since = Date.parse(newest.occurred_at) - BURST_MS
+    const answerable = rows.filter((r) => isAnswerable(r) && Date.parse(r.occurred_at) >= since)
+    if (answerable.length > 0) target = newestMessage(answerable)
+  }
+  return !target.channel_message_id || target.channel_message_id === messageId
+}
+
+/** Messages this close to the newest one count as the same burst. */
+const BURST_MS = 60_000
+
+function isAnswerable(row: InboundRow): boolean {
+  return !!row.body || row.media_type === "audio" || row.media_type === "image"
 }
 
 interface InboundRow {

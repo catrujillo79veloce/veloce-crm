@@ -3,6 +3,7 @@ import { getCatalogBlocks } from "./catalog-context"
 import { getCampaignsBlock } from "./campaigns"
 import { getPaymentBlock } from "./payments"
 import { getAgendaBlock } from "./agenda"
+import { repairMojibake } from "./mojibake"
 import { getSeasonBlock } from "./season"
 import { CHAT_FALLBACK_MODEL, CHAT_MODEL, chatRequestOptions } from "./models"
 
@@ -236,7 +237,10 @@ export async function generateAgentResponse(
 ): Promise<string | null> {
   try {
     // Build messages with conversation history (last 10 messages for context)
-    const recentHistory = conversationHistory.slice(-10)
+    // Repaired: a broken reply in the history makes the model copy it.
+    const recentHistory = conversationHistory
+      .slice(-10)
+      .map((m) => ({ ...m, content: repairMojibake(m.content) }))
     const plain: { role: "user" | "assistant"; content: string }[] = [
       ...recentHistory,
       { role: "user", content: userMessage },
@@ -338,7 +342,12 @@ export async function generateAgentResponse(
     }
 
     const textBlock = response.content.find((block) => block.type === "text")
-    return textBlock?.text ?? "Hola! Soy el asistente de Veloce. En que te puedo ayudar?"
+    if (!textBlock?.text) return "Hola! Soy el asistente de Veloce. En que te puedo ayudar?"
+    const text = repairMojibake(textBlock.text)
+    if (text !== textBlock.text) {
+      console.warn("[AI Agent] Repaired mojibake in the model's reply")
+    }
+    return text
   } catch (error) {
     // Signal failure to the caller (which alerts an operator) instead of
     // silently returning a customer-facing "technical difficulties" string.

@@ -69,3 +69,35 @@ test("the customer writes again meanwhile: the newer message's run answers", asy
 test("nothing happened meanwhile: the reply goes out", async () => {
   assert.deepEqual(await lastLook(world()), { ok: true })
 })
+
+test("3 photos and a video in a row: exactly one run answers, the newest photo's", async () => {
+  const { isLatestInbound } = await import("@/lib/ai/reply-guards")
+  const { world, customerMessage, CONTACT } = await import("@/lib/test-support/whatsapp-world")
+  const photo = (s: number, id: string) => ({ ...customerMessage(s, id), body: "", media_type: "image" })
+  const db = world({
+    interactions: [
+      photo(0, "p1"),
+      photo(0, "p2"),
+      photo(1, "p3"),
+      { ...customerMessage(1, "v1"), body: "", media_type: "video" },
+    ],
+  })
+  const answers = []
+  for (const id of ["p1", "p2", "p3", "v1"]) {
+    if (await isLatestInbound(db.client, CONTACT, "whatsapp_message", id)) answers.push(id)
+  }
+  assert.deepEqual(answers, ["p3"])
+})
+
+test("a video on its own is still answered", async () => {
+  const { isLatestInbound } = await import("@/lib/ai/reply-guards")
+  const { world, customerMessage, CONTACT } = await import("@/lib/test-support/whatsapp-world")
+  const db = world({
+    interactions: [
+      { ...customerMessage(-600, "old-text") },
+      { ...customerMessage(0, "v1"), body: "", media_type: "video" },
+    ],
+  })
+  assert.equal(await isLatestInbound(db.client, CONTACT, "whatsapp_message", "v1"), true)
+  assert.equal(await isLatestInbound(db.client, CONTACT, "whatsapp_message", "old-text"), false)
+})
