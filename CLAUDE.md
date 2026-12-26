@@ -153,7 +153,8 @@ Otras piezas:
   `loading.tsx` en `(crm)` y en las secciones con páginas internas; el ícono de
   la barra del celular gira apenas se toca; las funciones corren en `pdx1`
   (`vercel.json`), la misma región de la base (us-west-2; antes `iad1`); Leads
-  dibuja 30 tarjetas por columna y «Ver más», con las más nuevas arriba; Tareas
+  dibuja 30 tarjetas por columna y «Ver más», con las más nuevas arriba (y las que se mueven de
+  etapa, o llegan por formulario, de primeras: `lib/leads/position.ts`); Tareas
   solo trae las completadas de los últimos 7 días; el contacto se busca
   escribiendo (`ContactPicker`), no se bajan todos (la lista se cortaba en
   1.000 y había 1.194).

@@ -58,6 +58,12 @@ export default function MobileNav() {
   const startPending = (href: string) => {
     setPending(isActive(href) ? null : href)
   }
+  // A navigation can be dropped for another one that stays on this screen.
+  useEffect(() => {
+    if (!pending) return
+    const timer = setTimeout(() => setPending(null), 20_000)
+    return () => clearTimeout(timer)
+  }, [pending])
   const pendingInMore = moreTabs.some((tab) => tab.href === pending)
 
   const isActive = (href: string) => {

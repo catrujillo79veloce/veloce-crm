@@ -10,14 +10,14 @@ import type { LeadsByStatus } from "@/app/actions/leads"
 import {
   createLead,
   updateLead,
-  updateLeadStatus,
+  updateLeadPosition,
   type CreateLeadInput,
   type UpdateLeadInput,
 } from "@/app/actions/leads"
 import { KanbanBoard, type KanbanColumnData } from "./KanbanBoard"
 import { KanbanCard } from "./KanbanCard"
 import { PipelineFilters } from "./PipelineFilters"
-import { Button, Dialog, Input, Select } from "@/components/ui"
+import { Button, Dialog, Input, Select, useToast } from "@/components/ui"
 import { ContactPicker, type PickedContact } from "@/components/contacts/ContactPicker"
 import { CONTACT_SOURCES } from "@/lib/constants"
 import type { ContactSource } from "@/lib/types"
@@ -42,6 +42,7 @@ export function LeadKanban({
 }: LeadKanbanProps) {
   const { t, locale } = useI18n()
   const [, startTransition] = useTransition()
+  const { toast } = useToast()
   const [leads, setLeads] = useState<LeadsByStatus>(initialLeads)
   const [showCreateDialog, setShowCreateDialog] = useState(false)
   const [editingLead, setEditingLead] = useState<Lead | null>(null)
@@ -94,48 +95,43 @@ export function LeadKanban({
     })
   }, [filteredLeads, locale])
 
-  // Handle drag-and-drop
+  // Handle drag-and-drop. A lead that changes column goes to its top, like
+  // with the stage selector: a drop position among leads that share the same
+  // number would not survive a reload, and could hide it behind "Ver más".
   const handleCardMove = useCallback(
-    (cardId: string, newColumnId: string, newPosition: number) => {
-      // Optimistic update
+    (cardId: string, newColumnId: string, dropPosition: number) => {
+      const from = Object.keys(leads).find((s) =>
+        leads[s].some((l) => l.id === cardId)
+      )
+      if (!from) return
+      const stage = newColumnId as LeadStatus
+      const changesStage = from !== newColumnId
+      const index = changesStage ? 0 : dropPosition
+      const moved = {
+        ...leads[from].find((l) => l.id === cardId)!,
+        status: stage,
+        position: index,
+      }
+
       setLeads((prev) => {
         const next = { ...prev }
-        // Deep clone arrays
-        for (const key of Object.keys(next)) {
-          next[key] = [...next[key]]
-        }
-
-        // Find and remove the card from its current column
-        let movedLead: Lead | null = null
-        for (const [status, items] of Object.entries(next)) {
-          const idx = items.findIndex((l) => l.id === cardId)
-          if (idx !== -1) {
-            movedLead = { ...items[idx] }
-            next[status] = items.filter((_, i) => i !== idx)
-            break
-          }
-        }
-
-        if (!movedLead) return prev
-
-        // Update the lead status
-        movedLead.status = newColumnId as LeadStatus
-        movedLead.position = newPosition
-
-        // Insert into the new column at the specified position
-        const targetItems = next[newColumnId] || []
-        targetItems.splice(newPosition, 0, movedLead)
-        next[newColumnId] = targetItems
-
+        next[from] = (next[from] || []).filter((l) => l.id !== cardId)
+        next[newColumnId] = [...(next[newColumnId] || [])]
+        next[newColumnId].splice(index, 0, moved)
         return next
       })
 
-      // Server-side update
       startTransition(async () => {
-        await updateLeadStatus(cardId, newColumnId as LeadStatus, newPosition)
+        const { error } = changesStage
+          ? await updateLead(cardId, { status: stage })
+          : await updateLeadPosition(cardId, index)
+        if (error) {
+          setLeads(leads)
+          toast("error", "No se guardó el cambio. Inténtalo otra vez.")
+        }
       })
     },
-    []
+    [leads, toast]
   )
 
   // Create lead handler
@@ -145,7 +141,7 @@ export function LeadKanban({
       if (result.data) {
         setLeads((prev) => {
           const next = { ...prev }
-          next["new"] = [...(next["new"] || []), result.data!]
+          next["new"] = [result.data!, ...(next["new"] || [])]
           return next
         })
         setShowCreateDialog(false)
@@ -487,7 +483,7 @@ function CreateLeadDialog({
   return (
     <Dialog open={open} onClose={handleClose} title={t.leads.newLead}>
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-        <ContactPicker value={contact} onChange={setContact} locale={locale} />
+        <ContactPicker key={String(open)} value={contact} onChange={setContact} locale={locale} />
 
         <Input
           label={locale === "es" ? "Titulo del Lead" : "Lead Title"}

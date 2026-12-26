@@ -1,3 +1,4 @@
+import { topOfStage } from "@/lib/leads/position"
 import { NextRequest, NextResponse } from "next/server"
 import { z } from "zod"
 import { createAdminClient } from "@/lib/supabase/admin"
@@ -164,16 +165,6 @@ export async function POST(request: NextRequest) {
     await assignContactIfUnassigned(supabase, contact.id, assignedTo)
 
     // --- Create lead ---
-    const { data: maxPosData } = await supabase
-      .from("crm_leads")
-      .select("position")
-      .eq("status", "new")
-      .order("position", { ascending: false })
-      .limit(1)
-
-    const nextPosition =
-      maxPosData && maxPosData.length > 0 ? maxPosData[0].position + 1 : 0
-
     const interestsText =
       data.interests && data.interests.length > 0
         ? data.interests.join(", ")
@@ -186,7 +177,7 @@ export async function POST(request: NextRequest) {
       priority: "medium",
       source: "website_form",
       assigned_to: assignedTo,
-      position: nextPosition,
+      position: await topOfStage(supabase, "new"),
       score: 0,
     })
 

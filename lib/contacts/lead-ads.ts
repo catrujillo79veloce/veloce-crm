@@ -20,6 +20,7 @@
 // as "lost", like a contact that could not be saved, so an alert goes out.
 // ---------------------------------------------------------------------------
 
+import { topOfStage } from "@/lib/leads/position"
 import type { createAdminClient } from "@/lib/supabase/admin"
 import type { FacebookLeadData, ParsedLeadgenEvent } from "@/lib/integrations/facebook"
 import { describeDbError, type DbError } from "@/lib/contacts/identity"
@@ -150,15 +151,6 @@ export async function saveLeadAdSubmission(
 
   const assignedTo = await opts.pickMember()
 
-  const { data: maxPosData } = await supabase
-    .from("crm_leads")
-    .select("position")
-    .eq("status", "new")
-    .order("position", { ascending: false })
-    .limit(1)
-  const nextPosition =
-    maxPosData && maxPosData.length > 0 ? (maxPosData[0] as { position: number }).position + 1 : 0
-
   const { error: leadError } = await supabase.from("crm_leads").insert({
     contact_id: contactId,
     title: `Facebook Lead - ${lead.name || lead.email || "Sin nombre"}`,
@@ -167,7 +159,7 @@ export async function saveLeadAdSubmission(
     source: "facebook_lead_ads",
     source_detail: `form:${event.formId}`,
     assigned_to: assignedTo,
-    position: nextPosition,
+    position: await topOfStage(supabase, "new"),
     score: 0,
   })
   if (leadError) {

@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache"
 import { createServerSupabaseClient } from "@/lib/supabase/server"
 import { stageChange } from "@/lib/leads/stage"
+import { topOfStage } from "@/lib/leads/position"
 import type { Lead, LeadStatus, Priority, ContactSource } from "@/lib/types"
 
 export interface LeadsByStatus {
@@ -97,22 +98,12 @@ export interface CreateLeadInput {
 export async function createLead(input: CreateLeadInput): Promise<{ data: Lead | null; error: string | null }> {
   const supabase = createServerSupabaseClient()
 
-  // Get the max position in "new" column
-  const { data: maxPosData } = await supabase
-    .from("crm_leads")
-    .select("position")
-    .eq("status", "new")
-    .order("position", { ascending: false })
-    .limit(1)
-
-  const nextPosition = maxPosData && maxPosData.length > 0 ? maxPosData[0].position + 1 : 0
-
   const { data, error } = await supabase
     .from("crm_leads")
     .insert({
       ...input,
       status: "new" as LeadStatus,
-      position: nextPosition,
+      position: await topOfStage(supabase, "new"),
       score: 0,
     })
     .select(`
@@ -153,7 +144,13 @@ export async function updateLead(
   const { data, error } = await supabase
     .from("crm_leads")
     .update(
-      input.status ? { ...input, ...stageChange(input.status), position: 0 } : input
+      input.status
+        ? {
+            ...input,
+            ...stageChange(input.status),
+            position: await topOfStage(supabase, input.status),
+          }
+        : input
     )
     .eq("id", id)
     .select(`
@@ -172,33 +169,21 @@ export async function updateLead(
   return { data: data as Lead, error: null }
 }
 
-export async function updateLeadStatus(
+/** Reorders a lead inside its own column. The stage (and with it the close
+ *  date) only changes through updateLead. */
+export async function updateLeadPosition(
   id: string,
-  newStatus: LeadStatus,
-  newPosition: number
+  position: number
 ): Promise<{ success: boolean; error: string | null }> {
   const supabase = createServerSupabaseClient()
 
-  // Attempt to shift positions in the target column to make room
-  // If the RPC doesn't exist, this is a no-op and positions are best-effort
-  try {
-    await supabase.rpc("shift_lead_positions", {
-      p_status: newStatus,
-      p_position: newPosition,
-    })
-  } catch {
-    // RPC may not exist - positions are best-effort
-  }
-
-  const updateData = { ...stageChange(newStatus), position: newPosition }
-
   const { error } = await supabase
     .from("crm_leads")
-    .update(updateData)
+    .update({ position })
     .eq("id", id)
 
   if (error) {
-    console.error("Error updating lead status:", error)
+    console.error("Error updating lead position:", error)
     return { success: false, error: error.message }
   }
 

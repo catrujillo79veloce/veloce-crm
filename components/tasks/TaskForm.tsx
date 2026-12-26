@@ -180,7 +180,7 @@ export function TaskForm({
           rows={3}
         />
 
-        <ContactPicker value={contact} onChange={setContact} locale={locale} />
+        <ContactPicker key={String(open)} value={contact} onChange={setContact} locale={locale} />
 
         <div className="grid grid-cols-2 gap-3">
           <Select

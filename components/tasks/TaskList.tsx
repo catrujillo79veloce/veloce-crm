@@ -41,6 +41,28 @@ function refreshSoon(refresh: () => void) {
   refreshTimer = setTimeout(refresh, 1500)
 }
 
+// What was saved in the last minute, applied over the tasks the screen opens
+// with: the browser may bring back a copy of the page from before the ticks
+// (the refresh above is lost if the operator navigates while it runs).
+const RECENT_MS = 60_000
+const recentlySaved = new Map<string, { done: boolean; at: number }>()
+
+const withDone = (task: Task, done: boolean): Task => ({
+  ...task,
+  status: done ? "completed" : "pending",
+  completed_at: done ? new Date().toISOString() : null,
+})
+
+function withRecentSaves(tasks: Task[]): Task[] {
+  return tasks.map((task) => {
+    const saved = recentlySaved.get(task.id)
+    if (!saved || Date.now() - saved.at > RECENT_MS) return task
+    return (task.status === "completed") === saved.done
+      ? task
+      : withDone(task, saved.done)
+  })
+}
+
 type TaskGroup = "overdue" | "today" | "upcoming" | "completed" | "no_date"
 
 function groupTasks(tasks: Task[]): Record<TaskGroup, Task[]> {
@@ -83,7 +105,7 @@ export function TaskList({ initialTasks, teamMembers }: TaskListProps) {
   const { t, locale } = useI18n()
   const router = useRouter()
   const { toast } = useToast()
-  const [tasks, setTasks] = useState<Task[]>(initialTasks)
+  const [tasks, setTasks] = useState<Task[]>(() => withRecentSaves(initialTasks))
   const [expandedGroups, setExpandedGroups] = useState<Record<TaskGroup, boolean>>({
     overdue: true,
     today: true,
@@ -110,22 +132,23 @@ export function TaskList({ initialTasks, teamMembers }: TaskListProps) {
 
   // Saves of the same task go in order; different tasks go in parallel.
   const saving = useRef(new Map<string, Promise<void>>())
+  // The last tap of each task, and what the database is known to hold.
+  const lastTap = useRef(new Map<string, number>())
+  const confirmed = useRef(new Map<string, boolean>())
 
   const setDone = useCallback(
     (taskId: string, done: boolean) => {
       const mark = (isDone: boolean) =>
         setTasks((prev) =>
           prev.map((task) =>
-            task.id === taskId
-              ? {
-                  ...task,
-                  status: (isDone ? "completed" : "pending") as TaskStatus,
-                  completed_at: isDone ? new Date().toISOString() : null,
-                }
-              : task
+            task.id === taskId ? withDone(task, isDone) : task
           )
         )
 
+      // The first tap flips what the page loaded with, which is what is saved.
+      if (!confirmed.current.has(taskId)) confirmed.current.set(taskId, !done)
+      const tap = (lastTap.current.get(taskId) ?? 0) + 1
+      lastTap.current.set(taskId, tap)
       mark(done)
 
       const save = async () => {
@@ -139,9 +162,14 @@ export function TaskList({ initialTasks, teamMembers }: TaskListProps) {
           // A lost session answers with a redirect to an HTML page, not JSON.
           const body = await res.json()
           if (!body?.success) throw new Error(body?.error)
+          confirmed.current.set(taskId, done)
+          recentlySaved.set(taskId, { done, at: Date.now() })
         } catch (e) {
           console.error("Error saving task:", e)
-          mark(!done)
+          // A newer tap is still waiting to be saved: that one decides.
+          if (lastTap.current.get(taskId) === tap) {
+            mark(confirmed.current.get(taskId) ?? !done)
+          }
           toast("error", "No se guardó la tarea. Inténtalo otra vez.")
         }
         refreshSoon(() => router.refresh())
