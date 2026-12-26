@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react"
 import { X, Loader2, Calendar, Search } from "lucide-react"
 import { useToast } from "@/components/ui/Toast"
+import { AGREED_HOURS } from "@/lib/appointments/agreed-hours"
 import { bogotaDate } from "@/lib/appointments/week"
 
 // ---------------------------------------------------------------------------
@@ -283,13 +284,19 @@ export default function NewAppointmentDialog({
                     onChange={(e) => setOtherDate(e.target.value)}
                     className="border border-gray-300 rounded-lg px-3 py-2"
                   />
-                  <input
-                    type="time"
+                  <select
                     aria-label="Hora de la cita"
                     value={otherHour}
                     onChange={(e) => setOtherHour(e.target.value)}
-                    className="border border-gray-300 rounded-lg px-3 py-2"
-                  />
+                    className="border border-gray-300 rounded-lg px-3 py-2 bg-white"
+                  >
+                    <option value="">Escoge la hora</option>
+                    {AGREED_HOURS.map((h) => (
+                      <option key={h.value} value={h.value}>
+                        {h.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 {closedDates.includes(otherDate) && (
                   <p className="text-sm text-orange-700 mt-2">
