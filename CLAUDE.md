@@ -369,6 +369,13 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
   Vigilar: `select e.value->>'code', count(*) from crm_interactions,
   jsonb_each(channel_metadata->'delivery') e where channel_metadata ?
   'delivery' group by 1`.
+- **Nombre del cliente del 305** (`lib/whatsapp/profile-name.ts`, 26-dic):
+  `message.received` no lo trae; viene en `whatsapp.messages`, la copia que
+  Telnyx manda por cuenta (sin documentar). Solo llena un nombre que falta (el
+  número, o «Cliente oculto …»), nunca reemplaza uno escrito, y cambia también
+  los títulos de leads y tareas que terminaban en el número. Los de antes se
+  llenan cuando el cliente vuelve a escribir: no hay de dónde sacarlos antes.
+  Log `[Telnyx] Profile name:`.
 - TEMPORAL: `lib/integrations/telnyx-capture.ts` guarda solo los campos de
   identidad de algunos eventos (en `channel_metadata.telnyx_capture` y en
   `crm_app_settings.debug_telnyx_whatsapp_messages`) para arreglar los clientes
@@ -406,8 +413,9 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
    límite estricto de 10 USD/mes, puesta en Vercel, probada con una nota de voz
    real (el bot entendió y contestó el precio) y la vieja revocada. Falta la de
    servicio de Supabase, que es la de arriba y la más delicada.
-2. **Número único, cabos sueltos:** nombres de los clientes del 305 (Telnyx no
-   los manda en `message.received`; en curso, con la captura temporal);
+2. **Número único, cabos sueltos:** confirmar con tráfico que los clientes con
+   número oculto también reciben su nombre (`profile-name.ts`) y entonces borrar
+   la captura temporal;
    confirmar con tráfico que llegan las respuestas a clientes con número oculto;
    los avisos a operadores salen por el número viejo y no llegan si su ventana de
    24 h está cerrada (falta plantilla de Meta o notificaciones del CRM; hasta el

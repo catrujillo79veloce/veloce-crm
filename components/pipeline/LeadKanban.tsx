@@ -62,7 +62,7 @@ export function LeadKanban({
         if (filterSearch) {
           const search = filterSearch.toLowerCase()
           const contactName = lead.contact
-            ? `${lead.contact.first_name} ${lead.contact.last_name}`.toLowerCase()
+            ? `${lead.contact.first_name} ${lead.contact.last_name} ${lead.contact.phone ?? ""}`.toLowerCase()
             : ""
           if (
             !lead.title.toLowerCase().includes(search) &&

@@ -20,7 +20,7 @@ export async function getLeads(): Promise<LeadsByStatus> {
     .select(`
       id, contact_id, title, status, priority, source, assigned_to,
       estimated_value, position, score, expected_close_date, lost_reason, created_at,
-      contact:crm_contacts(id, first_name, last_name, avatar_url),
+      contact:crm_contacts(id, first_name, last_name, phone, avatar_url),
       assigned_member:crm_team_members!crm_leads_assigned_to_fkey(id, full_name, avatar_url)
     `)
     // Newest first: almost every lead shares the same position, so without

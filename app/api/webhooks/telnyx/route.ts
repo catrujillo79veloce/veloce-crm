@@ -7,6 +7,7 @@ import {
 } from "@/lib/integrations/telnyx"
 import { processWhatsAppMessages } from "@/lib/whatsapp/process-inbound"
 import { processBusinessAppEcho } from "@/lib/whatsapp/process-echo"
+import { parseProfileName, saveProfileName } from "@/lib/whatsapp/profile-name"
 import {
   buildTelnyxCapture,
   storeTelnyxCapture,
@@ -127,9 +128,18 @@ async function handle(body: any, startedAt: number): Promise<void> {
       return
     }
 
-    default:
+    default: {
+      // The account-level copy of a message: the only one with the
+      // customer's WhatsApp name.
+      const profile = parseProfileName(body)
+      if (profile) {
+        const outcome = await saveProfileName(createAdminClient(), profile)
+        console.log("[Telnyx] Profile name:", outcome)
+        return
+      }
       console.log("[Telnyx] Ignored event:", event.reason)
       await captureAccountEvent(body) // TEMPORARY
+    }
   }
 }
 
