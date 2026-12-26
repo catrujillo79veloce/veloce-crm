@@ -15,6 +15,7 @@ import {
   type UpdateLeadInput,
 } from "@/app/actions/leads"
 import { KanbanBoard, type KanbanColumnData } from "./KanbanBoard"
+import { phoneDigits } from "@/lib/contacts/search-terms"
 import { KanbanCard } from "./KanbanCard"
 import { PipelineFilters } from "./PipelineFilters"
 import { Button, Dialog, Input, Select, useToast } from "@/components/ui"
@@ -60,7 +61,7 @@ export function LeadKanban({
         if (filterAssignedTo && lead.assigned_to !== filterAssignedTo) return false
         if (filterPriority && lead.priority !== filterPriority) return false
         if (filterSearch) {
-          const search = filterSearch.toLowerCase()
+          const search = phoneDigits(filterSearch) ?? filterSearch.trim().toLowerCase()
           const contactName = lead.contact
             ? `${lead.contact.first_name} ${lead.contact.last_name} ${lead.contact.phone ?? ""}`.toLowerCase()
             : ""

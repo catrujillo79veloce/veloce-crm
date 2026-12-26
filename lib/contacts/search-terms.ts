@@ -19,8 +19,20 @@ const SEARCHED_COLUMNS = [
 
 const MAX_WORDS = 5
 
+/**
+ * The digits to look for when what was typed is a phone, however it was
+ * written ("+57 300 000 0101", "300-000-0101"), or null. Without Colombia's
+ * 57: numbers are saved both with it and without.
+ */
+export function phoneDigits(query: string): string | null {
+  if (!/^[\d\s()+.-]+$/.test(query)) return null
+  const digits = query.replace(/\D/g, "")
+  if (digits.length < 4) return null
+  return /^57\d{10}$/.test(digits) ? digits.slice(2) : digits
+}
+
 export function contactSearchFilters(query: string): string[] {
-  return query
+  return (phoneDigits(query) ?? query)
     .replace(/[,()"'\\%*:]/g, " ")
     .split(/\s+/)
     .filter(Boolean)

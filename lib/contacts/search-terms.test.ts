@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { contactSearchFilters } from "./search-terms"
+import { contactSearchFilters, phoneDigits } from "./search-terms"
 
 test("each word is its own filter, so name + surname matches", () => {
   const filters = contactSearchFilters("Juan Pérez")
@@ -22,5 +22,18 @@ test("nothing searchable gives no filters", () => {
 
 test("an email and a phone survive", () => {
   assert.ok(contactSearchFilters("a.b@c.co")[0].includes("email.ilike.%a.b@c.co%"))
-  assert.ok(contactSearchFilters("+57300")[0].includes("phone.ilike.%+57300%"))
+  assert.ok(contactSearchFilters("57300")[0].includes("phone.ilike.%57300%"))
+})
+
+test("a phone is found however it is typed", () => {
+  for (const typed of ["+57 300 000 0101", "300 000 0101", "300-000-0101", "573000000101"]) {
+    assert.equal(phoneDigits(typed), "3000000101")
+    assert.equal(contactSearchFilters(typed).length, 1)
+  }
+  assert.equal(phoneDigits("000 0101"), "0000101")
+})
+
+test("names and very short numbers are not phones", () => {
+  assert.equal(phoneDigits("Ana 300"), null)
+  assert.equal(phoneDigits("29"), null)
 })
