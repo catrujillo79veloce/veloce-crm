@@ -32,7 +32,7 @@ export async function PATCH(
         : { status: "pending", completed_at: null }
     )
     .eq("id", params.id)
-    .select("id")
+    .select("updated_at")
 
   if (error) {
     console.error("[Task done] Error:", error)
@@ -47,5 +47,5 @@ export async function PATCH(
       { status: 404 }
     )
   }
-  return NextResponse.json({ success: true })
+  return NextResponse.json({ success: true, updated_at: data[0].updated_at })
 }

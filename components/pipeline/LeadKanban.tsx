@@ -104,34 +104,46 @@ export function LeadKanban({
         leads[s].some((l) => l.id === cardId)
       )
       if (!from) return
+      const original = leads[from].find((l) => l.id === cardId)!
       const stage = newColumnId as LeadStatus
       const changesStage = from !== newColumnId
-      const index = changesStage ? 0 : dropPosition
+      // The drop index counts the cards on screen, which may be filtered.
+      const others = (filteredLeads[newColumnId] || []).filter((l) => l.id !== cardId)
+      const above = changesStage ? undefined : others[dropPosition - 1]
       const moved = {
-        ...leads[from].find((l) => l.id === cardId)!,
+        ...original,
         status: stage,
-        position: index,
+        position: above?.position ?? (leads[newColumnId]?.[0]?.position ?? 0) - 1,
       }
 
-      setLeads((prev) => {
-        const next = { ...prev }
-        next[from] = (next[from] || []).filter((l) => l.id !== cardId)
-        next[newColumnId] = [...(next[newColumnId] || [])]
-        next[newColumnId].splice(index, 0, moved)
-        return next
-      })
+      /** Takes the card out of wherever it is and puts `lead` after `afterId`. */
+      const place = (lead: Lead, column: string, afterId: string | undefined) =>
+        setLeads((prev) => {
+          const next: LeadsByStatus = {}
+          for (const status of Object.keys(prev)) {
+            next[status] = prev[status].filter((l) => l.id !== cardId)
+          }
+          const target = [...(next[column] || [])]
+          target.splice(target.findIndex((l) => l.id === afterId) + 1, 0, lead)
+          next[column] = target
+          return next
+        })
+
+      const originalIndex = leads[from].indexOf(original)
+      place(moved, newColumnId, above?.id)
 
       startTransition(async () => {
         const { error } = changesStage
           ? await updateLead(cardId, { status: stage })
-          : await updateLeadPosition(cardId, index)
+          : await updateLeadPosition(cardId, stage, above?.position ?? null)
         if (error) {
-          setLeads(leads)
+          // Only this card goes back: others may have moved in the meantime.
+          place(original, from, leads[from][originalIndex - 1]?.id)
           toast("error", "No se guardó el cambio. Inténtalo otra vez.")
         }
       })
     },
-    [leads, toast]
+    [leads, filteredLeads, toast]
   )
 
   // Create lead handler

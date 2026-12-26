@@ -22,6 +22,7 @@
 // batch sweep over hot contacts (newest first, time-boxed: see hot-contacts.ts).
 // ---------------------------------------------------------------------------
 
+import { topOfStage } from "@/lib/leads/position"
 import type { createAdminClient } from "@/lib/supabase/admin"
 import {
   hotContacts,
@@ -199,6 +200,7 @@ export async function syncContactPipeline(
       priority: target === "negotiation" || target === "won" ? "high" : "medium",
       source: "whatsapp",
       estimated_value: estimatedValue,
+      position: await topOfStage(supabase, target),
       last_contacted_at: hasOutbound ? new Date().toISOString() : null,
       closed_at: target === "won" ? wonAt : null,
     })
@@ -212,7 +214,10 @@ export async function syncContactPipeline(
   // --- Open lead exists → advance only forward ---
   const current = openLead.status
   if (STATUS_ORDER[target] > STATUS_ORDER[current]) {
-    const updates: Record<string, unknown> = { status: target }
+    const updates: Record<string, unknown> = {
+      status: target,
+      position: await topOfStage(supabase, target),
+    }
     if (target === "won") updates.closed_at = wonAt
     if (estimatedValue && !openLead.estimated_value)
       updates.estimated_value = estimatedValue

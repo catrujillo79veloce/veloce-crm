@@ -169,17 +169,19 @@ export async function updateLead(
   return { data: data as Lead, error: null }
 }
 
-/** Reorders a lead inside its own column. The stage (and with it the close
- *  date) only changes through updateLead. */
+/** Reorders a lead inside its own column: next to the lead it was dropped
+ *  under (that one's position), or first when there is none. The stage (and
+ *  with it the close date) only changes through updateLead. */
 export async function updateLeadPosition(
   id: string,
-  position: number
+  status: LeadStatus,
+  abovePosition: number | null
 ): Promise<{ success: boolean; error: string | null }> {
   const supabase = createServerSupabaseClient()
 
   const { error } = await supabase
     .from("crm_leads")
-    .update({ position })
+    .update({ position: abovePosition ?? (await topOfStage(supabase, status)) })
     .eq("id", id)
 
   if (error) {

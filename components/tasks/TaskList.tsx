@@ -45,7 +45,7 @@ function refreshSoon(refresh: () => void) {
 // with: the browser may bring back a copy of the page from before the ticks
 // (the refresh above is lost if the operator navigates while it runs).
 const RECENT_MS = 60_000
-const recentlySaved = new Map<string, { done: boolean; at: number }>()
+const recentlySaved = new Map<string, { done: boolean; at: number; updatedAt: string }>()
 
 const withDone = (task: Task, done: boolean): Task => ({
   ...task,
@@ -57,6 +57,8 @@ function withRecentSaves(tasks: Task[]): Task[] {
   return tasks.map((task) => {
     const saved = recentlySaved.get(task.id)
     if (!saved || Date.now() - saved.at > RECENT_MS) return task
+    // Changed since then, from the dashboard or by someone else: that wins.
+    if (Date.parse(task.updated_at) > Date.parse(saved.updatedAt)) return task
     return (task.status === "completed") === saved.done
       ? task
       : withDone(task, saved.done)
@@ -163,7 +165,7 @@ export function TaskList({ initialTasks, teamMembers }: TaskListProps) {
           const body = await res.json()
           if (!body?.success) throw new Error(body?.error)
           confirmed.current.set(taskId, done)
-          recentlySaved.set(taskId, { done, at: Date.now() })
+          recentlySaved.set(taskId, { done, at: Date.now(), updatedAt: body.updated_at })
         } catch (e) {
           console.error("Error saving task:", e)
           // A newer tap is still waiting to be saved: that one decides.
