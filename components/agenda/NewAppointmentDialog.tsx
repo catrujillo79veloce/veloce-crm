@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react"
 import { X, Loader2, Calendar, Search } from "lucide-react"
 import { useToast } from "@/components/ui/Toast"
+import { bogotaDate } from "@/lib/appointments/week"
 
 // ---------------------------------------------------------------------------
 // Dialog to create a new appointment.
@@ -37,7 +38,7 @@ interface Contact {
 interface Props {
   services: Service[]
   onClose: () => void
-  onCreated: () => void
+  onCreated: (startsAt: string) => void
 }
 
 export default function NewAppointmentDialog({
@@ -53,6 +54,11 @@ export default function NewAppointmentDialog({
   const [selectedContact, setSelectedContact] = useState<Contact | null>(null)
   const [slots, setSlots] = useState<Slot[]>([])
   const [selectedSlot, setSelectedSlot] = useState<string>("")
+  // A time agreed with the customer outside the usual ones.
+  const [otherTime, setOtherTime] = useState(false)
+  const [otherDate, setOtherDate] = useState("")
+  const [otherHour, setOtherHour] = useState("")
+  const [closedDates, setClosedDates] = useState<string[]>([])
   const [notes, setNotes] = useState("")
   const [submitting, setSubmitting] = useState(false)
   const [loadingSlots, setLoadingSlots] = useState(false)
@@ -63,7 +69,10 @@ export default function NewAppointmentDialog({
     setLoadingSlots(true)
     fetch(`/api/appointments/availability?service=${serviceId}&days=14`)
       .then((r) => r.json())
-      .then((data) => setSlots((data.slots ?? []) as Slot[]))
+      .then((data) => {
+        setSlots((data.slots ?? []) as Slot[])
+        setClosedDates((data.closed_dates ?? []) as string[])
+      })
       .catch(() => toast("error", "Error cargando disponibilidad"))
       .finally(() => setLoadingSlots(false))
     setSelectedSlot("")
@@ -88,8 +97,15 @@ export default function NewAppointmentDialog({
     return () => clearTimeout(timer)
   }, [contactSearch])
 
+  // Colombia is UTC-5 all year.
+  const startsAt = !otherTime
+    ? selectedSlot
+    : otherDate && otherHour
+      ? `${otherDate}T${otherHour}:00-05:00`
+      : ""
+
   async function handleSubmit() {
-    if (!serviceId || !selectedContact || !selectedSlot) {
+    if (!serviceId || !selectedContact || !startsAt) {
       toast("error", "Falta seleccionar servicio, contacto u horario")
       return
     }
@@ -102,7 +118,8 @@ export default function NewAppointmentDialog({
         body: JSON.stringify({
           service_id: serviceId,
           contact_id: selectedContact.id,
-          starts_at: selectedSlot,
+          starts_at: startsAt,
+          any_time: otherTime,
           notes: notes.trim() || undefined,
         }),
       })
@@ -113,7 +130,7 @@ export default function NewAppointmentDialog({
         return
       }
 
-      onCreated()
+      onCreated(startsAt)
     } catch {
       toast("error", "Error de red")
     } finally {
@@ -243,10 +260,44 @@ export default function NewAppointmentDialog({
 
           {/* Slot picker */}
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-2">
-              Horario disponible
-            </label>
-            {loadingSlots ? (
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-sm font-semibold text-gray-700">
+                {otherTime ? "Otra hora" : "Horario disponible"}
+              </span>
+              <button
+                type="button"
+                onClick={() => setOtherTime((v) => !v)}
+                className="text-veloce-700 text-sm font-medium hover:underline"
+              >
+                {otherTime ? "Ver horarios disponibles" : "Otra hora"}
+              </button>
+            </div>
+            {otherTime ? (
+              <div>
+                <div className="flex flex-wrap gap-3">
+                  <input
+                    type="date"
+                    aria-label="Fecha de la cita"
+                    value={otherDate}
+                    min={bogotaDate(new Date())}
+                    onChange={(e) => setOtherDate(e.target.value)}
+                    className="border border-gray-300 rounded-lg px-3 py-2"
+                  />
+                  <input
+                    type="time"
+                    aria-label="Hora de la cita"
+                    value={otherHour}
+                    onChange={(e) => setOtherHour(e.target.value)}
+                    className="border border-gray-300 rounded-lg px-3 py-2"
+                  />
+                </div>
+                {closedDates.includes(otherDate) && (
+                  <p className="text-sm text-orange-700 mt-2">
+                    Ojo: ese día la tienda está marcada como cerrada.
+                  </p>
+                )}
+              </div>
+            ) : loadingSlots ? (
               <div className="flex items-center gap-2 text-gray-500 text-sm">
                 <Loader2 className="h-4 w-4 animate-spin" />
                 Cargando disponibilidad...
@@ -331,7 +382,7 @@ export default function NewAppointmentDialog({
               submitting ||
               !serviceId ||
               !selectedContact ||
-              !selectedSlot
+              !startsAt
             }
             className="inline-flex items-center gap-2 bg-veloce-600 hover:bg-veloce-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold px-5 py-2 rounded-lg shadow-sm transition"
           >

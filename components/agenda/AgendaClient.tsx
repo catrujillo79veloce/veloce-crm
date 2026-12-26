@@ -17,6 +17,7 @@ import {
 } from "lucide-react"
 import { useToast } from "@/components/ui/Toast"
 import { whatsappLink } from "@/lib/utils"
+import { weeksFromNow } from "@/lib/appointments/week"
 import NewAppointmentDialog from "./NewAppointmentDialog"
 
 // ---------------------------------------------------------------------------
@@ -116,6 +117,7 @@ export default function AgendaClient({ services }: AgendaClientProps) {
   const [statusFilter, setStatusFilter] = useState<string>("active") // active = scheduled+confirmed
   const [weekOffset, setWeekOffset] = useState(0) // 0 = this week, 1 = next, -1 = prev
   const [dialogOpen, setDialogOpen] = useState(false)
+  const [reloads, setReloads] = useState(0)
 
   // Compute date range based on weekOffset
   const { fromDate, toDate, weekLabel } = useMemo(() => {
@@ -162,7 +164,7 @@ export default function AgendaClient({ services }: AgendaClientProps) {
       })
       .catch(() => toast("error", "Error cargando citas"))
       .finally(() => setLoading(false))
-  }, [fromDate, toDate, statusFilter, serviceFilter, toast])
+  }, [fromDate, toDate, statusFilter, serviceFilter, reloads, toast])
 
   // Group by Bogota day
   const grouped = useMemo(() => {
@@ -192,20 +194,13 @@ export default function AgendaClient({ services }: AgendaClientProps) {
     }
   }
 
-  function handleCreated() {
-    // Re-fetch
+  // Show the week of the new appointment: it is often not the one on screen.
+  function handleCreated(startsAt: string) {
     setDialogOpen(false)
-    setStatusFilter((s) => s) // trigger useEffect (since dep is identity)
-    // Force refetch by re-setting the same filter (React doesn't re-run if value unchanged)
-    setWeekOffset((w) => w) // no-op but ensures fresh data on next interaction
-    // Simpler: explicit fetch
-    const params = new URLSearchParams()
-    params.set("from", fromDate.toISOString())
-    params.set("to", toDate.toISOString())
-    if (statusFilter === "active") params.set("status", "scheduled,confirmed")
-    fetch(`/api/appointments?${params.toString()}`)
-      .then((r) => r.json())
-      .then((data) => setAppointments((data.appointments ?? []) as Appointment[]))
+    setServiceFilter("")
+    setStatusFilter("active")
+    setWeekOffset(weeksFromNow(startsAt))
+    setReloads((n) => n + 1)
     toast("success", "Cita creada")
   }
 

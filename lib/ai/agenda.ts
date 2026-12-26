@@ -20,6 +20,7 @@ import {
   getServiceAvailability,
   isSlotAvailable,
 } from "@/lib/appointments/availability"
+import { getClosedDates, normalizeClosedDates } from "@/lib/appointments/closed-dates"
 import { recordAdminAlerts, REPLY_HINT, type AlertChannel } from "@/lib/ai/escalation"
 import { sendToOperators } from "@/lib/ai/operators"
 import { sendPush } from "@/lib/push/send"
@@ -48,26 +49,7 @@ export const BOOKABLE_SERVICES: Record<string, string> = {
  */
 const DROP_OFF_SERVICES = new Set(["taller_alistada", "taller_mantenimiento"])
 
-/** Dates the shop is closed (holidays), as "YYYY-MM-DD" in Colombia time. */
-export function normalizeClosedDates(value: unknown): string[] {
-  if (!Array.isArray(value)) return []
-  return value.filter(
-    (v): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v)
-  )
-}
-
-async function getClosedDates(supabase: AdminClient): Promise<string[]> {
-  const { data, error } = await supabase
-    .from("crm_app_settings")
-    .select("value")
-    .eq("key", "agenda_closed_dates")
-    .maybeSingle()
-  if (error) {
-    console.error("[Agenda] Closed-dates lookup failed:", error)
-    return []
-  }
-  return normalizeClosedDates(data?.value)
-}
+export { normalizeClosedDates }
 
 const SCHEDULING_WORDS =
   /agend|cita|reserv|cupo|horario|disponib|bike ?fit|retul|taller|mantenimiento|alistad|revision|clase|indoor|entren|asesor|visita|pasar|test ?ride|probar|cuando puedo|que dia|manana|sabado|lunes|martes|miercoles|jueves|viernes/
@@ -145,7 +127,7 @@ export async function getAgendaBlock(
   try {
     const admin = createAdminClient()
     const supabase = admin as unknown as SupabaseClient
-    const closed = new Set(await getClosedDates(admin))
+    const closed = new Set(await getClosedDates(supabase))
     const sections = await Promise.all(
       Object.entries(BOOKABLE_SERVICES).map(async ([id, label]) => {
         const all = await getServiceAvailability({
@@ -300,7 +282,7 @@ export async function applyBookingRequest(params: {
     .limit(1)
   if (already && already.length > 0) return { text: parsed.text, booked: true }
 
-  const closed = await getClosedDates(supabase)
+  const closed = await getClosedDates(db)
   const isClosedDay = closed.includes(localDateTime.trim().slice(0, 10))
   const check =
     startsAt.getTime() > Date.now() && !isClosedDay

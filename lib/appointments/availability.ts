@@ -159,12 +159,12 @@ export async function getServiceAvailability({
         // Each window IS one slot
         if (windowStart < minStartTime) continue
 
-        const overlapping = bookings.filter((b) => {
-          const bStart = new Date(b.starts_at)
-          return bStart.getTime() === windowStart.getTime()
-        })
-
-        const used = overlapping.length
+        // Overlap, not same start: the team can book at any time, and that
+        // appointment takes a place of this slot too.
+        const used = bookings.filter(
+          (b) =>
+            new Date(b.starts_at) < windowEnd && new Date(b.ends_at) > windowStart
+        ).length
         const remaining = Math.max(0, svc.capacity_per_slot - used)
         if (remaining > 0) {
           slots.push({
@@ -219,15 +219,20 @@ export async function getServiceAvailability({
 /**
  * Check if a specific time is available for a given service.
  * Used when creating an appointment to validate the proposed time.
+ *
+ * `anyTime`: the team agreed another time with the customer. The service hours
+ * do not apply, but two appointments still cannot take the same place.
  */
 export async function isSlotAvailable({
   supabase,
   serviceId,
   startsAt,
+  anyTime = false,
 }: {
   supabase: SupabaseClient
   serviceId: string
   startsAt: Date
+  anyTime?: boolean
 }): Promise<{ available: boolean; reason?: string; endsAt?: Date }> {
   const { data: service } = await supabase
     .from("crm_appointment_services")
@@ -255,11 +260,12 @@ export async function isSlotAvailable({
     .eq("day_of_week", bogotaDow)
     .eq("is_active", true)
 
-  if (!windows || windows.length === 0) {
+  if (!anyTime && (!windows || windows.length === 0)) {
     return { available: false, reason: "No service hours for this day" }
   }
 
-  const inWindow = (windows as { start_time: string; end_time: string }[]).some(
+  const dayWindows = (windows ?? []) as { start_time: string; end_time: string }[]
+  const inWindow = dayWindows.some(
     (w) => {
       if (svc.uses_fixed_slots) {
         return w.start_time === reqTimeStr
@@ -279,8 +285,27 @@ export async function isSlotAvailable({
     }
   )
 
-  if (!inWindow) {
+  if (!anyTime && !inWindow) {
     return { available: false, reason: "Outside of service hours" }
+  }
+
+  // A fixed slot has places for the whole window (the workshop's quota is per
+  // day), so a booking anywhere in it counts, as in the list of free slots.
+  let from = startsAt
+  let to = endsAt
+  const slot = svc.uses_fixed_slots
+    ? dayWindows.find((w) => w.start_time <= reqTimeStr && reqTimeStr < w.end_time)
+    : undefined
+  if (slot) {
+    const [y, m, d] = [
+      bogotaTime.getUTCFullYear(),
+      bogotaTime.getUTCMonth() + 1,
+      bogotaTime.getUTCDate(),
+    ]
+    const slotStart = makeUtcFromBogota(y, m, d, ...parseTime(slot.start_time))
+    const slotEnd = makeUtcFromBogota(y, m, d, ...parseTime(slot.end_time))
+    if (slotStart < from) from = slotStart
+    if (slotEnd > to) to = slotEnd
   }
 
   // Check for conflicts
@@ -289,8 +314,8 @@ export async function isSlotAvailable({
     .select("id, starts_at, ends_at")
     .eq("service_id", serviceId)
     .in("status", ["scheduled", "confirmed"])
-    .lt("starts_at", endsAt.toISOString())
-    .gt("ends_at", startsAt.toISOString())
+    .lt("starts_at", to.toISOString())
+    .gt("ends_at", from.toISOString())
 
   if (svc.uses_fixed_slots) {
     const count = conflicts?.length ?? 0
