@@ -16,6 +16,7 @@
 // ---------------------------------------------------------------------------
 
 import type { SupabaseClient } from "@supabase/supabase-js"
+import { bogotaDate } from "./week"
 
 const TZ_OFFSET_HOURS = -5 // Colombia is UTC-5 year-round
 
@@ -78,6 +79,35 @@ function bogotaDayOfWeek(utcDate: Date): number {
 function parseTime(time: string): [number, number] {
   const [h, m] = time.split(":").map(Number)
   return [h, m]
+}
+
+/**
+ * A fixed slot longer than the service itself is a quota for the whole day:
+ * the workshop takes N bikes a day, whatever the hour each one arrives.
+ */
+function isDailyQuota(
+  window: { start_time: string; end_time: string },
+  svc: ServiceConfig
+): boolean {
+  const [startH, startM] = parseTime(window.start_time)
+  const [endH, endM] = parseTime(window.end_time)
+  return (
+    svc.uses_fixed_slots &&
+    endH * 60 + endM - (startH * 60 + startM) > svc.duration_minutes
+  )
+}
+
+/** The most bookings going on at the same moment between two instants. */
+function placesTaken(bookings: ExistingAppointment[], from: Date, to: Date): number {
+  const inside = bookings
+    .map((b) => ({ start: Date.parse(b.starts_at), end: Date.parse(b.ends_at) }))
+    .filter((b) => b.start < to.getTime() && b.end > from.getTime())
+  // The count only goes up when one starts, so those are the moments to look at.
+  const moments = inside.map((b) => Math.max(b.start, from.getTime()))
+  return Math.max(
+    0,
+    ...moments.map((t) => inside.filter((b) => b.start <= t && b.end > t).length)
+  )
 }
 
 export async function getServiceAvailability({
@@ -159,12 +189,13 @@ export async function getServiceAvailability({
         // Each window IS one slot
         if (windowStart < minStartTime) continue
 
-        // Overlap, not same start: the team can book at any time, and that
-        // appointment takes a place of this slot too.
-        const used = bookings.filter(
-          (b) =>
-            new Date(b.starts_at) < windowEnd && new Date(b.ends_at) > windowStart
-        ).length
+        // Not only the bookings with this same start: the team can book at
+        // any time, and those take a place too.
+        const used = isDailyQuota(win, svc)
+          ? bookings.filter(
+              (b) => bogotaDate(new Date(b.starts_at)) === bogotaDate(windowStart)
+            ).length
+          : placesTaken(bookings, windowStart, windowEnd)
         const remaining = Math.max(0, svc.capacity_per_slot - used)
         if (remaining > 0) {
           slots.push({
@@ -289,26 +320,12 @@ export async function isSlotAvailable({
     return { available: false, reason: "Outside of service hours" }
   }
 
-  // A fixed slot has places for the whole window (the workshop's quota is per
-  // day), so a booking anywhere in it counts, as in the list of free slots.
-  let from = startsAt
-  let to = endsAt
-  const slot = svc.uses_fixed_slots
-    ? dayWindows.find((w) => w.start_time <= reqTimeStr && reqTimeStr < w.end_time)
-    : undefined
-  if (slot) {
-    const [y, m, d] = [
-      bogotaTime.getUTCFullYear(),
-      bogotaTime.getUTCMonth() + 1,
-      bogotaTime.getUTCDate(),
-    ]
-    const slotStart = makeUtcFromBogota(y, m, d, ...parseTime(slot.start_time))
-    const slotEnd = makeUtcFromBogota(y, m, d, ...parseTime(slot.end_time))
-    if (slotStart < from) from = slotStart
-    if (slotEnd > to) to = slotEnd
-  }
+  // Check for conflicts: the whole day for a daily quota, else the time asked.
+  const daily = dayWindows.some((w) => isDailyQuota(w, svc))
+  const dayStart = new Date(`${bogotaDate(startsAt)}T00:00:00-05:00`)
+  const from = daily ? dayStart : startsAt
+  const to = daily ? new Date(dayStart.getTime() + 24 * 3600 * 1000) : endsAt
 
-  // Check for conflicts
   const { data: conflicts } = await supabase
     .from("crm_appointments")
     .select("id, starts_at, ends_at")
@@ -318,7 +335,8 @@ export async function isSlotAvailable({
     .gt("ends_at", from.toISOString())
 
   if (svc.uses_fixed_slots) {
-    const count = conflicts?.length ?? 0
+    const taken = (conflicts ?? []) as ExistingAppointment[]
+    const count = daily ? taken.length : placesTaken(taken, from, to)
     if (count >= svc.capacity_per_slot) {
       return { available: false, reason: "Slot is full", endsAt }
     }

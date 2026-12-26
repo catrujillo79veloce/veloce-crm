@@ -138,7 +138,7 @@ export default function AgendaClient({ services }: AgendaClientProps) {
     const label = `${monday.toLocaleDateString("es-CO", { day: "2-digit", month: "short" })} – ${sunday.toLocaleDateString("es-CO", { day: "2-digit", month: "short", year: "numeric" })}`
 
     return { fromDate: monday, toDate: sunday, weekLabel: label }
-  }, [weekOffset])
+  }, [weekOffset, reloads])
 
   // Fetch appointments
   useEffect(() => {

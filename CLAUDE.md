@@ -54,6 +54,12 @@ Marcas que el bot escribe y el sistema quita antes de enviar:
 `[CITA: servicio | fecha hora | nombre]` (crea la cita en la agenda).
 
 Otras piezas:
+- Agenda (`lib/appointments/`, 26-dic): el equipo puede poner una cita a
+  cualquier hora con «Otra hora» (`any_time`); el bot sigue solo con los
+  horarios de `crm_service_windows`. Esas citas ocupan cupo: por personas a la
+  vez, y en el taller (franja más larga que el servicio) por DÍA, a la hora que
+  sea. La pantalla y el bot leen los mismos días cerrados (`closed-dates.ts`);
+  «Otra hora» sí deja usar un día cerrado, con aviso.
 - `escalation.ts`: el operador puede contestar un aviso deslizando en WhatsApp y
   la respuesta le llega al cliente (`crm_admin_alerts`).
 - `auto-followup.ts`: seguimiento automático 9 AM y ~6 PM (crons en

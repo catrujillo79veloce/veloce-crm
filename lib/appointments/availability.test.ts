@@ -61,10 +61,11 @@ const booking = (service_id: string, from: string, to: string) => ({
 
 const db = (appointments: Row[] = []) =>
   fakeDb({
-    crm_appointment_services: [service("fit", 1), service("taller", 2), service("visita", 1, false)],
+    crm_appointment_services: [service("fit", 1), service("taller", 2), service("indoor", 3), service("visita", 1, false)],
     crm_service_windows: [
       ...windows("fit", ["17:00:00", "18:00:00"], ["18:00:00", "19:00:00"]),
       ...windows("taller", ["10:00:00", "19:00:00"]),
+      ...windows("indoor", ["05:00:00", "06:00:00"], ["06:00:00", "07:00:00"]),
       ...windows("visita", ["10:00:00", "19:00:00"]),
     ],
     crm_appointments: appointments,
@@ -108,6 +109,34 @@ test("the workshop quota is per day, whatever the hour of each bike", async () =
   assert.deepEqual(await freeTimes(full, "taller"), [])
   assert.equal((await check(full, "taller", "10:00")).available, false)
   assert.equal((await check(full, "taller", "16:00", true)).available, false)
+})
+
+test("the workshop quota also counts bikes left outside its hours", async () => {
+  const early = db([booking("taller", "08:00", "09:00"), booking("taller", "08:00", "09:00")])
+  assert.deepEqual(await freeTimes(early, "taller"), [])
+  assert.equal((await check(early, "taller", "10:00")).available, false)
+  const full = db([booking("taller", "14:00", "15:00"), booking("taller", "14:00", "15:00")])
+  assert.equal((await check(full, "taller", "09:00", true)).available, false)
+})
+
+test("back-to-back appointments at agreed times do not clash", async () => {
+  const before = db([booking("fit", "16:30", "17:30")])
+  assert.equal((await check(before, "fit", "17:30", true)).available, true)
+  assert.equal((await check(before, "fit", "17:00", true)).available, false)
+  const after = db([booking("fit", "17:15", "18:15")])
+  assert.equal((await check(after, "fit", "18:15", true)).available, true)
+})
+
+test("two classes in a row are not added together", async () => {
+  const classes = db([
+    booking("indoor", "05:00", "06:00"),
+    booking("indoor", "05:00", "06:00"),
+    booking("indoor", "06:00", "07:00"),
+  ])
+  assert.equal((await check(classes, "indoor", "05:30", true)).available, true)
+  assert.deepEqual(await freeTimes(classes, "indoor"), ["05:00 (1)", "06:00 (2)"])
+  const full = db(Array.from({ length: 3 }, () => booking("indoor", "05:00", "06:00")))
+  assert.equal((await check(full, "indoor", "05:30", true)).available, false)
 })
 
 test("the week of an appointment is counted in Colombia time, from Monday", () => {
