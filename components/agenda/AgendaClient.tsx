@@ -138,6 +138,8 @@ export default function AgendaClient({ services }: AgendaClientProps) {
     const label = `${monday.toLocaleDateString("es-CO", { day: "2-digit", month: "short" })} – ${sunday.toLocaleDateString("es-CO", { day: "2-digit", month: "short", year: "numeric" })}`
 
     return { fromDate: monday, toDate: sunday, weekLabel: label }
+    // reloads: "today" may have moved on if the page was left open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [weekOffset, reloads])
 
   // Fetch appointments
