@@ -2,6 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import type { SupabaseClient } from "@supabase/supabase-js"
 import { getServiceAvailability, isSlotAvailable } from "./availability"
+import { AGREED_HOURS } from "./agreed-hours"
 import { bogotaDate, weeksFromNow } from "./week"
 
 type Row = Record<string, unknown>
@@ -145,4 +146,14 @@ test("the week of an appointment is counted in Colombia time, from Monday", () =
   assert.equal(weeksFromNow("2026-12-27T20:00:00-05:00", saturday), 0)
   assert.equal(weeksFromNow("2026-12-21T06:00:00-05:00", saturday), 0)
   assert.equal(weeksFromNow("2026-12-20T18:00:00-05:00", saturday), -1)
+})
+
+test("the agreed hours say noon, and never offer midnight", () => {
+  const label = (v: string) => AGREED_HOURS.find((h) => h.value === v)?.label
+  assert.equal(label("12:00"), "12:00 del mediodía")
+  assert.equal(label("09:30"), "9:30 de la mañana")
+  assert.equal(label("17:00"), "5:00 de la tarde")
+  assert.equal(AGREED_HOURS[0].value, "05:00")
+  assert.equal(AGREED_HOURS[AGREED_HOURS.length - 1].label, "9:00 de la noche")
+  assert.equal(label("00:00"), undefined)
 })
