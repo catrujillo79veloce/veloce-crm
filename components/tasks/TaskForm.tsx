@@ -11,6 +11,7 @@ import {
 } from "@/app/actions/tasks"
 import type { Task, Priority } from "@/lib/types"
 import { Button, Dialog, Input, Select, Textarea } from "@/components/ui"
+import { ContactPicker, type PickedContact } from "@/components/contacts/ContactPicker"
 
 interface TeamMemberOption {
   id: string
@@ -19,21 +20,14 @@ interface TeamMemberOption {
   avatar_url: string | null
 }
 
-interface ContactOption {
-  id: string
-  first_name: string
-  last_name: string
-  email: string | null
-  avatar_url: string | null
-}
-
 interface TaskFormProps {
   open: boolean
   onClose: () => void
   onSaved: (task: Task) => void
   task?: Task | null
+  /** Who a new task is for, when the form is opened from their page. */
+  defaultContact?: PickedContact
   teamMembers: TeamMemberOption[]
-  contacts: ContactOption[]
 }
 
 export function TaskForm({
@@ -41,8 +35,8 @@ export function TaskForm({
   onClose,
   onSaved,
   task,
+  defaultContact,
   teamMembers,
-  contacts,
 }: TaskFormProps) {
   const { t, locale } = useI18n()
   const isEditing = !!task
@@ -52,7 +46,7 @@ export function TaskForm({
 
   const [title, setTitle] = useState("")
   const [description, setDescription] = useState("")
-  const [contactId, setContactId] = useState("")
+  const [contact, setContact] = useState<PickedContact | null>(null)
   const [priority, setPriority] = useState<Priority>("medium")
   const [dueDate, setDueDate] = useState("")
   const [assignedTo, setAssignedTo] = useState("")
@@ -62,7 +56,7 @@ export function TaskForm({
     if (task) {
       setTitle(task.title)
       setDescription(task.description || "")
-      setContactId(task.contact_id || "")
+      setContact(task.contact ?? null)
       setPriority(task.priority)
       setDueDate(task.due_date ? task.due_date.split("T")[0] : "")
       setAssignedTo(task.assigned_to || "")
@@ -74,7 +68,7 @@ export function TaskForm({
   const resetForm = () => {
     setTitle("")
     setDescription("")
-    setContactId("")
+    setContact(defaultContact ?? null)
     setPriority("medium")
     setDueDate("")
     setAssignedTo("")
@@ -102,7 +96,7 @@ export function TaskForm({
         const input: UpdateTaskInput = {
           title: title.trim(),
           description: description.trim() || null,
-          contact_id: contactId || null,
+          contact_id: contact?.id ?? null,
           priority,
           due_date: dueDate || null,
           assigned_to: assignedTo,
@@ -119,7 +113,7 @@ export function TaskForm({
         const input: CreateTaskInput = {
           title: title.trim(),
           description: description.trim() || null,
-          contact_id: contactId || null,
+          contact_id: contact?.id ?? null,
           assigned_to: assignedTo,
           priority,
           due_date: dueDate || null,
@@ -144,14 +138,6 @@ export function TaskForm({
     resetForm()
     onClose()
   }
-
-  const contactOptions = [
-    { value: "", label: locale === "es" ? "Ninguno" : "None" },
-    ...contacts.map((c) => ({
-      value: c.id,
-      label: `${c.first_name} ${c.last_name}${c.email ? ` (${c.email})` : ""}`,
-    })),
-  ]
 
   const memberOptions = teamMembers.map((m) => ({
     value: m.id,
@@ -194,12 +180,7 @@ export function TaskForm({
           rows={3}
         />
 
-        <Select
-          label={locale === "es" ? "Contacto" : "Contact"}
-          options={contactOptions}
-          value={contactId}
-          onChange={(e) => setContactId(e.target.value)}
-        />
+        <ContactPicker value={contact} onChange={setContact} locale={locale} />
 
         <div className="grid grid-cols-2 gap-3">
           <Select

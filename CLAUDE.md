@@ -145,6 +145,24 @@ Otras piezas:
   el más reciente, una sola vez tras montar (`components/inbox/InboxView.tsx`).
   Al diagnosticar «faltan chats», preguntar primero qué número gris sale bajo
   «Bandeja de Entrada»: es `conversations.length` sin filtrar.
+- **Velocidad de las pantallas (26-dic).** Medido ese día: Leads tardó 4,1 s y
+  Tareas 8,8 s solo en datos, con toda la base trabada por ratos (hasta 12 s,
+  también en `/auth/v1/user`); lo normal es 0,2–0,8 s. La base es pequeña y
+  esas trabas siguen sin causa confirmada: si continúan, mirar el tamaño del
+  plan de Supabase (cuesta plata, lo decide Carlos). Lo que se cambió:
+  `loading.tsx` en `(crm)` y en las secciones con páginas internas; el ícono de
+  la barra del celular gira apenas se toca; las funciones corren en `pdx1`
+  (`vercel.json`), la misma región de la base (us-west-2; antes `iad1`); Leads
+  dibuja 30 tarjetas por columna y «Ver más», con las más nuevas arriba; Tareas
+  solo trae las completadas de los últimos 7 días; el contacto se busca
+  escribiendo (`ContactPicker`), no se bajan todos (la lista se cortaba en
+  1.000 y había 1.194).
+  El circulito de Tareas usa `PATCH /api/tasks/<id>/done` y **no** una *server
+  action*: Next las corre de a una y, al cambiar de pantalla, descarta las que
+  esperan turno (se perdían tareas marcadas).
+  La **Etapa** de un lead se cambia dentro de la tarjeta (en el celular no se
+  puede arrastrar). Al reabrir un lead cerrado se borra `closed_at`
+  (`lib/leads/stage.ts`).
 - Notas de voz desde la bandeja: `components/inbox/MessageComposer.tsx` +
   `lib/inbox/voice-recording.ts`. **Desde el 17-dic graba Ogg/Opus**, que es el
   formato de las notas de voz de la propia app de WhatsApp. Chrome no sabe

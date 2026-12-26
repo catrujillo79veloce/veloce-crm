@@ -38,6 +38,8 @@ export interface KanbanBoardProps<T extends { id: string }> {
   onCardClick?: (item: T) => void
   renderCard: (item: T, dragHandle: DragHandleProps) => React.ReactNode
   renderOverlay?: (item: T) => React.ReactNode
+  /** Cards drawn per column before the "show more" button. Default: all. */
+  pageSize?: number
   className?: string
 }
 
@@ -47,8 +49,12 @@ export function KanbanBoard<T extends { id: string }>({
   onCardClick,
   renderCard,
   renderOverlay,
+  pageSize = Infinity,
   className,
 }: KanbanBoardProps<T>) {
+  // How many cards each column shows. A draggable card is expensive to draw:
+  // six hundred of them at once froze the phone.
+  const [shown, setShown] = useState<Record<string, number>>({})
   const [activeId, setActiveId] = useState<UniqueIdentifier | null>(null)
 
   const sensors = useSensors(
@@ -156,13 +162,29 @@ export function KanbanBoard<T extends { id: string }>({
         role="region"
         aria-label="Kanban board"
       >
-        {columns.map((column) => (
-          <DroppableColumn key={column.id} column={column} activeId={activeId}>
-            {column.items.map((item) => (
-              <SortableCard key={item.id} id={item.id} isDragActive={activeId === item.id} renderCard={renderCard} item={item} onCardClick={onCardClick} />
-            ))}
-          </DroppableColumn>
-        ))}
+        {columns.map((column) => {
+          const limit = shown[column.id] ?? pageSize
+          const visible = column.items.slice(0, limit)
+          const hidden = column.items.length - visible.length
+          return (
+            <DroppableColumn key={column.id} column={column} visible={visible} activeId={activeId}>
+              {visible.map((item) => (
+                <SortableCard key={item.id} id={item.id} isDragActive={activeId === item.id} renderCard={renderCard} item={item} onCardClick={onCardClick} />
+              ))}
+              {hidden > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setShown((prev) => ({ ...prev, [column.id]: limit + pageSize }))
+                  }
+                  className="rounded-lg border border-gray-200 bg-white py-2.5 text-sm font-medium text-gray-600 hover:bg-gray-50"
+                >
+                  Ver más ({hidden})
+                </button>
+              )}
+            </DroppableColumn>
+          )
+        })}
       </div>
 
       <DragOverlay dropAnimation={{ duration: 200, easing: "ease" }}>
@@ -180,15 +202,17 @@ export function KanbanBoard<T extends { id: string }>({
 
 function DroppableColumn<T extends { id: string }>({
   column,
+  visible,
   activeId,
   children,
 }: {
   column: KanbanColumnData<T>
+  visible: T[]
   activeId: UniqueIdentifier | null
   children: React.ReactNode
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: column.id })
-  const itemIds = useMemo(() => column.items.map((i) => i.id), [column.items])
+  const itemIds = visible.map((i) => i.id)
 
   return (
     <div className="flex flex-col shrink-0 w-[300px] min-w-[280px] max-w-[320px]">

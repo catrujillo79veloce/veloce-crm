@@ -18,6 +18,7 @@ import { KanbanBoard, type KanbanColumnData } from "./KanbanBoard"
 import { KanbanCard } from "./KanbanCard"
 import { PipelineFilters } from "./PipelineFilters"
 import { Button, Dialog, Input, Select } from "@/components/ui"
+import { ContactPicker, type PickedContact } from "@/components/contacts/ContactPicker"
 import { CONTACT_SOURCES } from "@/lib/constants"
 import type { ContactSource } from "@/lib/types"
 
@@ -28,25 +29,16 @@ interface TeamMemberOption {
   avatar_url: string | null
 }
 
-interface ContactOption {
-  id: string
-  first_name: string
-  last_name: string
-  email: string | null
-  phone: string | null
-  avatar_url: string | null
-}
+const CARDS_PER_COLUMN = 30
 
 interface LeadKanbanProps {
   initialLeads: LeadsByStatus
   teamMembers: TeamMemberOption[]
-  contacts: ContactOption[]
 }
 
 export function LeadKanban({
   initialLeads,
   teamMembers,
-  contacts,
 }: LeadKanbanProps) {
   const { t, locale } = useI18n()
   const [, startTransition] = useTransition()
@@ -167,12 +159,19 @@ export function LeadKanban({
     async (id: string, data: UpdateLeadInput) => {
       const result = await updateLead(id, data)
       if (result.data) {
+        const saved = result.data
         setLeads((prev) => {
           const next = { ...prev }
+          if (data.status) {
+            // New stage: out of its column, to the top of the other one.
+            for (const status of Object.keys(next)) {
+              next[status] = next[status].filter((l) => l.id !== id)
+            }
+            next[saved.status] = [saved, ...(next[saved.status] || [])]
+            return next
+          }
           for (const status of Object.keys(next)) {
-            next[status] = next[status].map((l) =>
-              l.id === id ? (result.data as Lead) : l
-            )
+            next[status] = next[status].map((l) => (l.id === id ? saved : l))
           }
           return next
         })
@@ -217,6 +216,7 @@ export function LeadKanban({
         onCardMove={handleCardMove}
         onCardClick={setEditingLead}
         renderCard={renderCard}
+        pageSize={CARDS_PER_COLUMN}
       />
 
       {/* Create lead dialog */}
@@ -224,7 +224,6 @@ export function LeadKanban({
         open={showCreateDialog}
         onClose={() => setShowCreateDialog(false)}
         onSubmit={handleCreateLead}
-        contacts={contacts}
         teamMembers={teamMembers}
       />
 
@@ -259,6 +258,7 @@ function EditLeadDialog({
   const [error, setError] = useState<string | null>(null)
 
   const [title, setTitle] = useState(lead.title)
+  const [stage, setStage] = useState<LeadStatus>(lead.status)
   const [priority, setPriority] = useState<Priority>(lead.priority)
   const [estimatedValue, setEstimatedValue] = useState(
     lead.estimated_value != null ? String(lead.estimated_value) : ""
@@ -287,6 +287,8 @@ function EditLeadDialog({
       source: (source as ContactSource) || null,
       expected_close_date: expectedCloseDate || null,
       lost_reason: lostReason || null,
+      // Sent only when it changed: it also moves the card and the close date.
+      ...(stage !== lead.status ? { status: stage } : {}),
     })
 
     setLoading(false)
@@ -308,6 +310,11 @@ function EditLeadDialog({
     ...CONTACT_SOURCES.map((s) => ({ value: s.value, label: s.label[locale] })),
   ]
 
+  const stageOptions = LEAD_STATUSES.map((s) => ({
+    value: s.value,
+    label: s.label[locale],
+  }))
+
   const contactName = lead.contact
     ? `${lead.contact.first_name} ${lead.contact.last_name}`
     : ""
@@ -325,6 +332,14 @@ function EditLeadDialog({
             <span className="font-medium text-gray-700">{contactName}</span>
           </p>
         )}
+
+        {/* The only way to move a lead from a phone: there is no dragging there. */}
+        <Select
+          label={locale === "es" ? "Etapa" : "Stage"}
+          options={stageOptions}
+          value={stage}
+          onChange={(e) => setStage(e.target.value as LeadStatus)}
+        />
 
         <Input
           label={locale === "es" ? "Título del Lead" : "Lead Title"}
@@ -372,7 +387,7 @@ function EditLeadDialog({
           onChange={(e) => setAssignedTo(e.target.value)}
         />
 
-        {(lead.status === "lost") && (
+        {stage === "lost" && (
           <Input
             label={locale === "es" ? "Razón de pérdida" : "Lost reason"}
             value={lostReason}
@@ -401,27 +416,25 @@ function CreateLeadDialog({
   open,
   onClose,
   onSubmit,
-  contacts,
   teamMembers,
 }: {
   open: boolean
   onClose: () => void
   onSubmit: (data: CreateLeadInput) => Promise<{ data: Lead | null; error: string | null }>
-  contacts: ContactOption[]
   teamMembers: TeamMemberOption[]
 }) {
   const { t, locale } = useI18n()
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const [contactId, setContactId] = useState("")
+  const [contact, setContact] = useState<PickedContact | null>(null)
   const [title, setTitle] = useState("")
   const [priority, setPriority] = useState<Priority>("medium")
   const [estimatedValue, setEstimatedValue] = useState("")
   const [assignedTo, setAssignedTo] = useState("")
 
   const resetForm = () => {
-    setContactId("")
+    setContact(null)
     setTitle("")
     setPriority("medium")
     setEstimatedValue("")
@@ -431,7 +444,7 @@ function CreateLeadDialog({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!contactId || !title) {
+    if (!contact || !title) {
       setError(locale === "es" ? "Contacto y titulo son requeridos" : "Contact and title are required")
       return
     }
@@ -440,7 +453,7 @@ function CreateLeadDialog({
     setError(null)
 
     const result = await onSubmit({
-      contact_id: contactId,
+      contact_id: contact.id,
       title,
       priority,
       estimated_value: estimatedValue ? Number(estimatedValue) : null,
@@ -461,11 +474,6 @@ function CreateLeadDialog({
     onClose()
   }
 
-  const contactOptions = contacts.map((c) => ({
-    value: c.id,
-    label: `${c.first_name} ${c.last_name}${c.email ? ` (${c.email})` : ""}`,
-  }))
-
   const memberOptions = [
     { value: "", label: locale === "es" ? "Sin asignar" : "Unassigned" },
     ...teamMembers.map((m) => ({ value: m.id, label: m.full_name })),
@@ -479,14 +487,7 @@ function CreateLeadDialog({
   return (
     <Dialog open={open} onClose={handleClose} title={t.leads.newLead}>
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-        <Select
-          label={locale === "es" ? "Contacto" : "Contact"}
-          options={contactOptions}
-          value={contactId}
-          onChange={(e) => setContactId(e.target.value)}
-          placeholder={locale === "es" ? "Seleccionar contacto..." : "Select contact..."}
-          required
-        />
+        <ContactPicker value={contact} onChange={setContact} locale={locale} />
 
         <Input
           label={locale === "es" ? "Titulo del Lead" : "Lead Title"}

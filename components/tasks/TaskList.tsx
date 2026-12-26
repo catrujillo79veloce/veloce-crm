@@ -1,6 +1,7 @@
 "use client"
 
-import React, { useState, useCallback, useMemo, useTransition } from "react"
+import React, { useState, useCallback, useMemo, useRef } from "react"
+import { useRouter } from "next/navigation"
 import {
   CheckCircle2,
   Circle,
@@ -14,9 +15,8 @@ import {
 import { useI18n } from "@/lib/i18n/config"
 import { cn, formatRelativeTime } from "@/lib/utils"
 import { PRIORITIES, TASK_STATUSES } from "@/lib/constants"
-import { completeTask, updateTask } from "@/app/actions/tasks"
 import type { Task, TaskStatus } from "@/lib/types"
-import { Avatar, Badge, Button } from "@/components/ui"
+import { Avatar, Badge, Button, useToast } from "@/components/ui"
 import { TaskForm } from "./TaskForm"
 
 interface TeamMemberOption {
@@ -26,18 +26,19 @@ interface TeamMemberOption {
   avatar_url: string | null
 }
 
-interface ContactOption {
-  id: string
-  first_name: string
-  last_name: string
-  email: string | null
-  avatar_url: string | null
-}
-
 interface TaskListProps {
   initialTasks: Task[]
   teamMembers: TeamMemberOption[]
-  contacts: ContactOption[]
+}
+
+// One refresh for a whole burst of ticks, and outside the component so it
+// still runs if the operator leaves the screen: it only exists to drop the
+// copy of this page the browser keeps for 30 s, which would bring the ticked
+// tasks back as pending.
+let refreshTimer: ReturnType<typeof setTimeout> | undefined
+function refreshSoon(refresh: () => void) {
+  clearTimeout(refreshTimer)
+  refreshTimer = setTimeout(refresh, 1500)
 }
 
 type TaskGroup = "overdue" | "today" | "upcoming" | "completed" | "no_date"
@@ -78,9 +79,10 @@ function groupTasks(tasks: Task[]): Record<TaskGroup, Task[]> {
   return groups
 }
 
-export function TaskList({ initialTasks, teamMembers, contacts }: TaskListProps) {
+export function TaskList({ initialTasks, teamMembers }: TaskListProps) {
   const { t, locale } = useI18n()
-  const [, startTransition] = useTransition()
+  const router = useRouter()
+  const { toast } = useToast()
   const [tasks, setTasks] = useState<Task[]>(initialTasks)
   const [expandedGroups, setExpandedGroups] = useState<Record<TaskGroup, boolean>>({
     overdue: true,
@@ -106,40 +108,52 @@ export function TaskList({ initialTasks, teamMembers, contacts }: TaskListProps)
     setExpandedGroups((prev) => ({ ...prev, [group]: !prev[group] }))
   }, [])
 
-  const handleComplete = useCallback(
-    (taskId: string) => {
-      // Optimistic update
-      setTasks((prev) =>
-        prev.map((task) =>
-          task.id === taskId
-            ? { ...task, status: "completed" as TaskStatus, completed_at: new Date().toISOString() }
-            : task
-        )
-      )
+  // Saves of the same task go in order; different tasks go in parallel.
+  const saving = useRef(new Map<string, Promise<void>>())
 
-      startTransition(async () => {
-        await completeTask(taskId)
-      })
+  const setDone = useCallback(
+    (taskId: string, done: boolean) => {
+      const mark = (isDone: boolean) =>
+        setTasks((prev) =>
+          prev.map((task) =>
+            task.id === taskId
+              ? {
+                  ...task,
+                  status: (isDone ? "completed" : "pending") as TaskStatus,
+                  completed_at: isDone ? new Date().toISOString() : null,
+                }
+              : task
+          )
+        )
+
+      mark(done)
+
+      const save = async () => {
+        try {
+          const res = await fetch(`/api/tasks/${taskId}/done`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ done }),
+            keepalive: true, // finishes even if the tab is closed
+          })
+          // A lost session answers with a redirect to an HTML page, not JSON.
+          const body = await res.json()
+          if (!body?.success) throw new Error(body?.error)
+        } catch (e) {
+          console.error("Error saving task:", e)
+          mark(!done)
+          toast("error", "No se guardó la tarea. Inténtalo otra vez.")
+        }
+        refreshSoon(() => router.refresh())
+      }
+      const previous = saving.current.get(taskId) ?? Promise.resolve()
+      saving.current.set(taskId, previous.then(save))
     },
-    []
+    [router, toast]
   )
 
-  const handleUncomplete = useCallback(
-    (taskId: string) => {
-      setTasks((prev) =>
-        prev.map((task) =>
-          task.id === taskId
-            ? { ...task, status: "pending" as TaskStatus, completed_at: null }
-            : task
-        )
-      )
-
-      startTransition(async () => {
-        await updateTask(taskId, { status: "pending" })
-      })
-    },
-    []
-  )
+  const handleComplete = useCallback((id: string) => setDone(id, true), [setDone])
+  const handleUncomplete = useCallback((id: string) => setDone(id, false), [setDone])
 
   const handleTaskCreated = useCallback((task: Task) => {
     setTasks((prev) => [...prev, task])
@@ -183,7 +197,7 @@ export function TaskList({ initialTasks, teamMembers, contacts }: TaskListProps)
     },
     {
       key: "completed",
-      label: locale === "es" ? "Completadas" : "Completed",
+      label: locale === "es" ? "Completadas (últimos 7 días)" : "Completed (last 7 days)",
       icon: <CheckCircle2 className="h-4 w-4 text-green-500" />,
       headerClass: "text-green-700 bg-green-50",
     },
@@ -284,7 +298,6 @@ export function TaskList({ initialTasks, teamMembers, contacts }: TaskListProps)
         onClose={() => setShowCreateForm(false)}
         onSaved={handleTaskCreated}
         teamMembers={teamMembers}
-        contacts={contacts}
       />
 
       {/* Edit form dialog */}
@@ -295,7 +308,6 @@ export function TaskList({ initialTasks, teamMembers, contacts }: TaskListProps)
           onSaved={handleTaskUpdated}
           task={editingTask}
           teamMembers={teamMembers}
-          contacts={contacts}
         />
       )}
     </div>

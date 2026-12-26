@@ -1,13 +1,12 @@
-import { getLeads, getTeamMembers, getContacts } from "@/app/actions/leads"
+import { getLeads, getTeamMembers } from "@/app/actions/leads"
 import { LeadKanban } from "@/components/pipeline/LeadKanban"
 
 export const dynamic = "force-dynamic"
 
 export default async function LeadsPage() {
-  const [leadsByStatus, teamMembers, contacts] = await Promise.all([
+  const [leadsByStatus, teamMembers] = await Promise.all([
     getLeads(),
     getTeamMembers(),
-    getContacts(),
   ])
 
   return (
@@ -15,7 +14,6 @@ export default async function LeadsPage() {
       <LeadKanban
         initialLeads={leadsByStatus}
         teamMembers={teamMembers}
-        contacts={contacts}
       />
     </div>
   )

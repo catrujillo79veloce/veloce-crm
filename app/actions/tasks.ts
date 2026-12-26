@@ -4,6 +4,9 @@ import { revalidatePath } from "next/cache"
 import { createServerSupabaseClient } from "@/lib/supabase/server"
 import type { Task, TaskStatus, Priority } from "@/lib/types"
 
+/** Completed tasks older than this stay in the database but off the list. */
+const COMPLETED_DAYS_SHOWN = 7
+
 export interface TaskFilters {
   status?: TaskStatus | "all"
   assigned_to?: string
@@ -15,6 +18,10 @@ export interface TaskFilters {
 export async function getTasks(filters?: TaskFilters): Promise<Task[]> {
   const supabase = createServerSupabaseClient()
 
+  const completedSince = new Date(Date.now() - COMPLETED_DAYS_SHOWN * 86_400_000)
+    .toISOString()
+    .slice(0, 10)
+
   let query = supabase
     .from("crm_tasks")
     .select(`
@@ -22,6 +29,7 @@ export async function getTasks(filters?: TaskFilters): Promise<Task[]> {
       contact:crm_contacts(id, first_name, last_name, email, avatar_url),
       assigned_member:crm_team_members!crm_tasks_assigned_to_fkey(id, full_name, email, avatar_url)
     `)
+    .or(`status.neq.completed,completed_at.gte.${completedSince}`)
     .order("due_date", { ascending: true, nullsFirst: false })
 
   if (filters?.status && filters.status !== "all") {

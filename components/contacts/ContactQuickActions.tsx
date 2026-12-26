@@ -342,7 +342,7 @@ export function ContactQuickActions({
         onSaved={handleTaskSaved}
         task={null}
         teamMembers={teamMembers}
-        contacts={[contactOption]}
+        defaultContact={contactOption}
       />
 
       {/* Deal dialog */}

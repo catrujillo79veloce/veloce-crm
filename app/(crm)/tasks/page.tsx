@@ -1,14 +1,13 @@
 import { getTasks } from "@/app/actions/tasks"
-import { getTeamMembers, getContacts } from "@/app/actions/leads"
+import { getTeamMembers } from "@/app/actions/leads"
 import { TaskList } from "@/components/tasks/TaskList"
 
 export const dynamic = "force-dynamic"
 
 export default async function TasksPage() {
-  const [tasks, teamMembers, contacts] = await Promise.all([
+  const [tasks, teamMembers] = await Promise.all([
     getTasks(),
     getTeamMembers(),
-    getContacts(),
   ])
 
   return (
@@ -16,7 +15,6 @@ export default async function TasksPage() {
       <TaskList
         initialTasks={tasks}
         teamMembers={teamMembers}
-        contacts={contacts}
       />
     </div>
   )

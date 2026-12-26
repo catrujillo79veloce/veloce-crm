@@ -19,6 +19,7 @@ import {
   BarChart3,
   Settings,
   LogOut,
+  Loader2,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { useI18n } from "@/lib/i18n/config"
@@ -51,6 +52,14 @@ export default function MobileNav() {
   const menuRef = useRef<HTMLDivElement>(null)
   const { unread } = useInboxAlerts()
 
+  // The section just tapped, until its screen arrives. When the server is slow
+  // to answer, this is what tells the operator that the tap registered.
+  const [pending, setPending] = useState<string | null>(null)
+  const startPending = (href: string) => {
+    setPending(isActive(href) ? null : href)
+  }
+  const pendingInMore = moreTabs.some((tab) => tab.href === pending)
+
   const isActive = (href: string) => {
     if (href === "/dashboard") return pathname === "/dashboard"
     return pathname.startsWith(href)
@@ -74,6 +83,7 @@ export default function MobileNav() {
   // Close menu on route change
   useEffect(() => {
     setMoreOpen(false)
+    setPending(null)
   }, [pathname])
 
   return (
@@ -96,6 +106,10 @@ export default function MobileNav() {
                 <li key={tab.href}>
                   <Link
                     href={tab.href}
+                    onClick={() => {
+                      startPending(tab.href)
+                      setMoreOpen(false)
+                    }}
                     className={cn(
                       "flex flex-col items-center gap-1 rounded-lg px-2 py-3 text-xs transition-colors",
                       active
@@ -133,6 +147,7 @@ export default function MobileNav() {
             <li key={tab.href} className="flex-1">
               <Link
                 href={tab.href}
+                onClick={() => startPending(tab.href)}
                 className={cn(
                   "flex flex-col items-center gap-0.5 py-1.5 text-xs transition-colors",
                   active ? "text-veloce-600" : "text-gray-500"
@@ -145,10 +160,14 @@ export default function MobileNav() {
                 }
               >
                 <span className="relative">
-                  <Icon
-                    size={22}
-                    className={active ? "text-veloce-600" : "text-gray-400"}
-                  />
+                  {pending === tab.href ? (
+                    <Loader2 size={22} className="animate-spin text-veloce-600" />
+                  ) : (
+                    <Icon
+                      size={22}
+                      className={active ? "text-veloce-600" : "text-gray-400"}
+                    />
+                  )}
                   {badge > 0 && (
                     <span className="absolute -top-1.5 -right-2 min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center">
                       {badge > 99 ? "99+" : badge}
@@ -175,10 +194,14 @@ export default function MobileNav() {
             aria-haspopup="true"
             aria-label="More navigation options"
           >
-            <MoreHorizontal
-              size={22}
-              className={isMoreActive || moreOpen ? "text-veloce-600" : "text-gray-400"}
-            />
+            {pendingInMore ? (
+              <Loader2 size={22} className="animate-spin text-veloce-600" />
+            ) : (
+              <MoreHorizontal
+                size={22}
+                className={isMoreActive || moreOpen ? "text-veloce-600" : "text-gray-400"}
+              />
+            )}
             <span className={cn("font-medium", (isMoreActive || moreOpen) && "text-veloce-700")}>
               {locale === "es" ? "Mas" : "More"}
             </span>

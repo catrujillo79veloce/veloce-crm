@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache"
 import { createServerSupabaseClient } from "@/lib/supabase/server"
+import { stageChange } from "@/lib/leads/stage"
 import type { Lead, LeadStatus, Priority, ContactSource } from "@/lib/types"
 
 export interface LeadsByStatus {
@@ -13,12 +14,18 @@ export async function getLeads(): Promise<LeadsByStatus> {
 
   const { data, error } = await supabase
     .from("crm_leads")
+    // Only what the board and its edit form show: this travels to the phone
+    // for every lead on each visit.
     .select(`
-      *,
-      contact:crm_contacts(id, first_name, last_name, email, phone, avatar_url),
-      assigned_member:crm_team_members!crm_leads_assigned_to_fkey(id, full_name, email, avatar_url)
+      id, contact_id, title, status, priority, source, assigned_to,
+      estimated_value, position, score, expected_close_date, lost_reason, created_at,
+      contact:crm_contacts(id, first_name, last_name, avatar_url),
+      assigned_member:crm_team_members!crm_leads_assigned_to_fkey(id, full_name, avatar_url)
     `)
-    .order("position", { ascending: true })
+    // Newest first: almost every lead shares the same position, so without
+    // this their order was arbitrary — and the database returns 1,000 rows at
+    // most, so it has to be the oldest that fall off.
+    .order("created_at", { ascending: false })
 
   if (error) {
     console.error("Error fetching leads:", error)
@@ -40,12 +47,17 @@ export async function getLeads(): Promise<LeadsByStatus> {
     grouped[status] = []
   }
 
-  for (const lead of data || []) {
-    const status = lead.status as LeadStatus
+  // Array.sort is stable: inside one position the newest stays on top.
+  const rows = ((data || []) as unknown as Lead[]).sort(
+    (a, b) => a.position - b.position
+  )
+
+  for (const lead of rows) {
+    const status = lead.status
     if (!grouped[status]) {
       grouped[status] = []
     }
-    grouped[status].push(lead as Lead)
+    grouped[status].push(lead)
   }
 
   return grouped
@@ -128,6 +140,8 @@ export interface UpdateLeadInput {
   expected_close_date?: string | null
   lost_reason?: string | null
   score?: number
+  /** Only when the stage changes: the lead goes to the top of that column. */
+  status?: LeadStatus
 }
 
 export async function updateLead(
@@ -138,7 +152,9 @@ export async function updateLead(
 
   const { data, error } = await supabase
     .from("crm_leads")
-    .update(input)
+    .update(
+      input.status ? { ...input, ...stageChange(input.status), position: 0 } : input
+    )
     .eq("id", id)
     .select(`
       *,
@@ -174,15 +190,7 @@ export async function updateLeadStatus(
     // RPC may not exist - positions are best-effort
   }
 
-  const updateData: Record<string, unknown> = {
-    status: newStatus,
-    position: newPosition,
-  }
-
-  // Auto-set closed_at when moving to won/lost
-  if (newStatus === "won" || newStatus === "lost") {
-    updateData.closed_at = new Date().toISOString()
-  }
+  const updateData = { ...stageChange(newStatus), position: newPosition }
 
   const { error } = await supabase
     .from("crm_leads")
@@ -223,23 +231,6 @@ export async function getTeamMembers() {
 
   if (error) {
     console.error("Error fetching team members:", error)
-    return []
-  }
-
-  return data || []
-}
-
-export async function getContacts() {
-  const supabase = createServerSupabaseClient()
-
-  const { data, error } = await supabase
-    .from("crm_contacts")
-    .select("id, first_name, last_name, email, phone, avatar_url")
-    .eq("status", "active")
-    .order("first_name")
-
-  if (error) {
-    console.error("Error fetching contacts:", error)
     return []
   }
 
