@@ -11,6 +11,7 @@ import {
   bogotaToday,
   describeLocalDate,
   extractBookingRequest,
+  fitsShopHours,
   formatSlotsByDay,
   isSchedulingConversation,
   parseLocalDateTime,
@@ -98,4 +99,18 @@ test("closed dates are validated", async () => {
       ?.serviceId,
     "taller_alistada"
   )
+})
+
+test("31-dic: only what fits between 10 and 3 is offered or booked", () => {
+  const t = (hhmm: string, day = "2026-12-31") => new Date(`${day}T${hhmm}:00-05:00`)
+  assert.equal(fitsShopHours("asesoria_compra", t("10:00"), t("10:30")), true)
+  assert.equal(fitsShopHours("asesoria_compra", t("14:30"), t("15:00")), true)
+  assert.equal(fitsShopHours("asesoria_compra", t("15:00"), t("15:30")), false)
+  assert.equal(fitsShopHours("bike_fit_retul", t("17:00"), t("18:00")), false)
+  assert.equal(fitsShopHours("indoor_cycling", t("06:00"), t("07:00")), false)
+  // A bike is dropped off from opening time; the window runs to 7 PM.
+  assert.equal(fitsShopHours("taller_alistada", t("10:00"), t("19:00")), true)
+  // Any other day keeps its hours.
+  const d = "2026-12-30"
+  assert.equal(fitsShopHours("bike_fit_retul", t("17:00", d), t("18:00", d)), true)
 })

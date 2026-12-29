@@ -79,6 +79,9 @@ Otras piezas:
   vez, y en el taller (franja más larga que el servicio) por DÍA, a la hora que
   sea. La pantalla y el bot leen los mismos días cerrados (`closed-dates.ts`);
   «Otra hora» sí deja usar un día cerrado, con aviso.
+  Un día con horario corto (31-dic: 10 AM–3 PM) va en DOS sitios: `SPECIAL_HOURS`
+  (`closed-dates.ts`; el bot no ofrece ni agenda nada fuera de esas horas) y
+  `SPECIAL_DAYS` (`lib/ai/season.ts`; lo que le dice al cliente).
 - `escalation.ts`: el operador puede contestar un aviso deslizando en WhatsApp y
   la respuesta le llega al cliente (`crm_admin_alerts`).
 - `auto-followup.ts`: seguimiento automático 9 AM y ~6 PM (crons en
@@ -515,8 +518,8 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
    lint y `eslint.ignoreDuringBuilds`; CI mínimo (lint, tsc, test); `.env.example`;
    tres pantallas de configuración que dicen "guardado" sin guardar; teléfono del
    operador repetido como valor por defecto en varios archivos.
-8. **Dudas abiertas para Carlos:** si cierran el 25 de diciembre y el 1 de enero; financiación (aún no
-   tiene).
+8. **Dudas abiertas para Carlos:** clases de Indoor del 31-dic (el bot no las ofrece ese día);
+   financiación (aún no tiene).
 
 ## Sin verificar con tráfico real
 

@@ -43,3 +43,9 @@ test("from 30-dic to 1-ene it wishes a happy new year", () => {
 test("after 1-ene the block disappears by itself", () => {
   assert.equal(getSeasonBlock(at("2027-01-02")), "")
 })
+
+test("31-dic: short day until 3 PM, told until that day is over", () => {
+  assert.ok(getSeasonBlock(at("2026-12-28")).includes("10:00 AM a 3:00 PM"))
+  assert.ok(getSeasonBlock(at("2026-12-31")).includes("10:00 AM a 3:00 PM"))
+  assert.ok(!getSeasonBlock(at("2027-01-01")).includes("3:00 PM"))
+})

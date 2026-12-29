@@ -20,7 +20,11 @@ import {
   getServiceAvailability,
   isSlotAvailable,
 } from "@/lib/appointments/availability"
-import { getClosedDates, normalizeClosedDates } from "@/lib/appointments/closed-dates"
+import {
+  fitsSpecialHours,
+  getClosedDates,
+  normalizeClosedDates,
+} from "@/lib/appointments/closed-dates"
 import { recordAdminAlerts, REPLY_HINT, type AlertChannel } from "@/lib/ai/escalation"
 import { sendToOperators } from "@/lib/ai/operators"
 import { sendPush } from "@/lib/push/send"
@@ -84,6 +88,19 @@ export function bogotaToday(now: Date): string {
     .slice(0, 10)
 }
 
+/** A UTC instant as "YYYY-MM-DDTHH:MM" in Colombia. */
+function bogotaLocal(date: Date): string {
+  return new Date(date.getTime() - BOGOTA_OFFSET_HOURS * 3_600_000).toISOString().slice(0, 16)
+}
+
+/** Fits the hours of a day with a special schedule (31-dic: 10 to 3). */
+export function fitsShopHours(serviceId: string, start: Date, end: Date): boolean {
+  return fitsSpecialHours(
+    bogotaLocal(start),
+    DROP_OFF_SERVICES.has(serviceId) ? undefined : bogotaLocal(end)
+  )
+}
+
 /** "2026-12-07 10:00" (Colombia) → the UTC instant, or null if malformed. */
 export function parseLocalDateTime(value: string): Date | null {
   const m = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})$/)
@@ -137,6 +154,7 @@ export async function getAgendaBlock(
           daysAhead: DAYS_AHEAD,
         })
         const slots = all
+          .filter((s) => fitsShopHours(id, new Date(s.starts_at), new Date(s.ends_at)))
           .map((s) => s.starts_at_local)
           .filter((local) => !closed.has(local.slice(0, 10)))
         if (slots.length === 0) return `${label} [${id}]: sin cupos en los proximos dias.`
@@ -293,7 +311,11 @@ export async function applyBookingRequest(params: {
           endsAt: undefined,
         }
 
-  if (!check.available || !check.endsAt) {
+  if (
+    !check.available ||
+    !check.endsAt ||
+    !fitsShopHours(serviceId, startsAt, check.endsAt)
+  ) {
     console.warn(`[Agenda] Slot refused for ${contactId}:`, check.reason)
     return { text: SLOT_TAKEN_REPLY, booked: false }
   }

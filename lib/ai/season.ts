@@ -15,6 +15,8 @@ const SPECIAL_DAYS: Record<string, string> = {
   "2026-12-25": "la tienda NO abre (es festivo, Navidad)",
   "2026-12-26":
     "todavia no esta confirmado si la tienda abre; si preguntan por ese dia, di que un asesor les confirma el horario",
+  "2026-12-31":
+    "la tienda abre de 10:00 AM a 3:00 PM (jornada corta por fin de ano). Ese dia no hay Bike Fit; si preguntan por una clase de Indoor de ese dia, di que un asesor se la confirma",
   "2027-01-01": "la tienda NO abre (es festivo, Ano Nuevo)",
 }
 

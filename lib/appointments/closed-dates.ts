@@ -3,6 +3,27 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js"
 
+/**
+ * Days the shop opens with other hours, in Colombia time. The bot offers and
+ * books nothing outside them; the team can still book any time by hand.
+ */
+export const SPECIAL_HOURS: Record<string, { open: string; close: string }> = {
+  "2026-12-31": { open: "10:00", close: "15:00" },
+}
+
+/**
+ * Whether something from startLocal to endLocal ("YYYY-MM-DDTHH:MM") fits in
+ * the hours of that day. A normal day always fits. Without an end (a bike
+ * dropped off at the workshop) only the start counts.
+ */
+export function fitsSpecialHours(startLocal: string, endLocal?: string): boolean {
+  const hours = SPECIAL_HOURS[startLocal.slice(0, 10)]
+  if (!hours) return true
+  const start = startLocal.slice(11, 16).padStart(5, "0")
+  if (start < hours.open || start >= hours.close) return false
+  return !endLocal || endLocal.slice(11, 16) <= hours.close
+}
+
 /** Dates the shop is closed (holidays), as "YYYY-MM-DD" in Colombia time. */
 export function normalizeClosedDates(value: unknown): string[] {
   if (!Array.isArray(value)) return []
