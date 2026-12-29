@@ -62,7 +62,11 @@ anuncios de Cali y Bogotá). La que vale es la que trae `city_source`: `customer
 CRM; el bot no la pisa). Vacía = nadie la ha confirmado y la ficha dice "Ciudad
 sin confirmar". El bot la pregunta UNA vez, como pregunta de cierre, en la
 primera respuesta con información de un producto; que ya se preguntó se lee de
-los mensajes propios (últimos 10), no se le deja al modelo. Se guarda sin tildes
+los mensajes propios (últimos 10), no se le deja al modelo. Tampoco que la haga:
+el modelo se la saltaba (28-dic, prueba de Carlos), así que va además como nota
+junto al mensaje del cliente y, si la respuesta trae un precio y no la hizo,
+`settleCity` la agrega al final (no si hay `[ASESOR:]`/`[CITA:]`, si habla de
+taller, citas o pagos, o si el cliente ya nombró una ciudad). Se guarda sin tildes
 ("Bogota") porque el filtro de audiencias no las ignora. Si la ficha no se puede
 leer, el bot contesta sin preguntar. Al fusionar dos contactos queda la del que
 se conserva. Ventas por zona: `select city, source_detail, count(*) from

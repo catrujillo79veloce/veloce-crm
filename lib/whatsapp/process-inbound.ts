@@ -41,7 +41,7 @@ import {
 } from "@/lib/contacts/ingest"
 import { sendLostMessageAlert, type LostMessage } from "@/lib/contacts/loss-alert"
 import { generateAgentResponse } from "@/lib/ai/veloce-agent"
-import { extractCity, getCityBlock, saveCustomerCity } from "@/lib/ai/customer-city"
+import { askNote, getCityContext, saveCustomerCity, settleCity } from "@/lib/ai/customer-city"
 import { detectHotMessage, sendHotAlert } from "@/lib/ai/hot-detector"
 import { notifyAdminOfNewMessage, alertAdminSystemFailure } from "@/lib/ai/notify-admin"
 import {
@@ -407,15 +407,19 @@ export async function processWhatsAppMessages(
       // If the user came from an ad, tell the bot which one so a bare
       // "info" / "precio?" can be answered in context.
       const adContext = buildAdContext(msg.referral)
-      const cityBlock = await getCityBlock(supabase, contactId, conversationHistory)
+      const cityContext = await getCityContext(supabase, contactId, conversationHistory)
       const aiReply = await generateAgentResponse(
         adContext + promptForAI,
         conversationHistory,
-        { cityBlock }
+        { cityBlock: cityContext.block, note: askNote(cityContext) }
       )
       // The customer said where they are: the bot marks it with [CIUDAD: ...].
       // Saved even if this reply ends up not being sent; the fact stands.
-      const { text: aiResponse, city } = extractCity(aiReply ?? "")
+      const { text: aiResponse, city } = settleCity(
+        aiReply ?? "",
+        cityContext,
+        promptForAI
+      )
       if (city) background.push(saveCustomerCity(supabase, contactId, city))
 
       // AI call failed (retired model / bad key / outage). Alert the operator

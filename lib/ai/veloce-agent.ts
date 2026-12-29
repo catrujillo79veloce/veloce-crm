@@ -236,11 +236,13 @@ export async function generateAgentResponse(
   userMessage: string,
   conversationHistory: { role: "user" | "assistant"; content: string }[] = [],
   /**
-   * cityBlock: what the prompt says about this customer's city (getCityBlock).
+   * cityBlock: what the prompt says about this customer's city (getCityContext).
    * The caller that sends it takes the [CIUDAD: ...] marker out of the reply;
    * without it the marker is not explained, and one is dropped if it shows up.
+   * note: a system note sent with the customer's message, for what the model
+   * overlooks in the long prompt. It is not part of the conversation.
    */
-  options: { cityBlock?: string } = {}
+  options: { cityBlock?: string; note?: string } = {}
 ): Promise<string | null> {
   try {
     // Build messages with conversation history (last 10 messages for context)
@@ -306,6 +308,9 @@ export async function generateAgentResponse(
     ]
 
     const lastIdx = plain.length - 1
+    if (options.note) {
+      plain[lastIdx] = { ...plain[lastIdx], content: `${userMessage}\n\n${options.note}` }
+    }
     const messages = plain.map((m, i) =>
       i === lastIdx - 1 && m.content.trim()
         ? {

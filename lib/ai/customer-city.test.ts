@@ -2,10 +2,12 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import {
   alreadyAskedCity,
+  askNote,
   cityBlock,
   extractCity,
-  getCityBlock,
+  getCityContext,
   saveCustomerCity,
+  settleCity,
 } from "@/lib/ai/customer-city"
 import type { createAdminClient } from "@/lib/supabase/admin"
 
@@ -61,18 +63,73 @@ function contactReader(result: { data: unknown; error: unknown }): AdminClient {
 }
 
 test("the default Medellin is not a known city; a confirmed one is", async () => {
-  const byDefault = contactReader({ data: { city: "Medellin", city_source: null }, error: null })
-  assert.match(await getCityBlock(byDefault, "c1", []), /Todavia no la sabemos/)
-  const told = contactReader({ data: { city: "Medellin", city_source: "customer" }, error: null })
-  assert.match(await getCityBlock(told, "c1", []), /El cliente esta en Medellin/)
+  const byDefault = await getCityContext(
+    contactReader({ data: { city: "Medellin", city_source: null }, error: null }), "c1", [])
+  assert.match(byDefault.block, /Todavia no la sabemos/)
+  assert.equal(byDefault.mustAsk, true)
+  assert.match(askNote(byDefault), /en que ciudad esta/)
+  const told = await getCityContext(
+    contactReader({ data: { city: "Medellin", city_source: "customer" }, error: null }), "c1", [])
+  assert.match(told.block, /El cliente esta en Medellin/)
+  assert.equal(told.mustAsk, false)
+  assert.equal(askNote(told), "")
+})
+
+test("once asked in the chat it is not asked again", async () => {
+  const context = await getCityContext(
+    contactReader({ data: { city: "Medellin", city_source: null }, error: null }),
+    "c1",
+    [{ role: "assistant", content: "Vale $399.000. ¿En qué ciudad estás?" }]
+  )
+  assert.equal(context.mustAsk, false)
 })
 
 test("a contact that cannot be read costs the question, never the reply", async () => {
+  const nothing = { block: "", mustAsk: false }
   const missingColumn = contactReader({ data: null, error: { code: "42703" } })
-  assert.equal(await getCityBlock(missingColumn, "c1", []), "")
+  assert.deepEqual(await getCityContext(missingColumn, "c1", []), nothing)
   const down = { from: () => { throw new Error("down") } } as unknown as AdminClient
-  assert.equal(await getCityBlock(down, "c1", []), "")
+  assert.deepEqual(await getCityContext(down, "c1", []), nothing)
   await saveCustomerCity(down, "c1", "Cali")
+})
+
+const MUST_ASK = { block: "x", mustAsk: true }
+const TAURUS =
+  "Si, tenemos Berria, en montana 🚵 Es la Berria Taurus S100 y esta en $3.990.000. Dime cuanto mides."
+
+test("a reply with a price that forgot the question gets it (the 28-dic chat)", () => {
+  const { text, city } = settleCity(TAURUS, MUST_ASK, "Tienen BERRIA?")
+  assert.equal(city, null)
+  assert.ok(text.startsWith(TAURUS))
+  assert.match(text, /¿Y en qué ciudad estás\?/)
+  assert.equal(alreadyAskedCity([{ role: "assistant", content: text }]), true)
+})
+
+test("the question is not added twice, nor when it was already known or asked", () => {
+  const asked = "Vale $3.990.000. ¿En qué ciudad estás?"
+  assert.equal(settleCity(asked, MUST_ASK, "precio?").text, asked)
+  assert.equal(settleCity(TAURUS, { block: "x", mustAsk: false }, "Tienen Berria?").text, TAURUS)
+})
+
+test("the question is not added when it is not the moment", () => {
+  for (const [reply, message] of [
+    ["Hola! Que estas buscando?", "hola"],
+    [`${TAURUS}\n[ASESOR: pregunta si hay talla M]`, "tienen talla M?"],
+    ["El mantenimiento esta en $180.000", "cuanto vale el mantenimiento?"],
+    [TAURUS, "ya hice la transferencia"],
+    [TAURUS, "la envian a Bogotá?"],
+    [TAURUS, "soy de Montería, precio?"],
+  ]) {
+    assert.equal(settleCity(reply, MUST_ASK, message).text, reply, message)
+  }
+  assert.deepEqual(settleCity("", MUST_ASK, "hola"), { text: "", city: null })
+})
+
+test("a city said and marked is saved and nothing is asked", () => {
+  assert.deepEqual(settleCity(`${TAURUS}\n[CIUDAD: Pasto]`, MUST_ASK, "precio? soy pastuso"), {
+    text: TAURUS,
+    city: "Pasto",
+  })
 })
 
 test("the city is saved as told by the customer, not over the team's", async () => {

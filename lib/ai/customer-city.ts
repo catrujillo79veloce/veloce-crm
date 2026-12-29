@@ -13,6 +13,12 @@
 //     [CIUDAD: nombre]
 // which is stripped before sending and stored with city_source = 'customer'.
 //
+// The model does not always ask (28-dic: "Tienen BERRIA?" got the price, the
+// photo and three other requests, and no question about the city). So it is
+// also reminded right next to the customer's message (askNote), and if the
+// reply gives a product's price and still does not ask, settleCity adds the
+// question itself.
+//
 // Nothing here may cost a reply: if the contact cannot be read or saved, the
 // bot answers as it always did.
 // ---------------------------------------------------------------------------
@@ -31,11 +37,12 @@ const ASKED_CITY =
   /\b(en|de|desde|para|a) (que|cual) (ciudad|municipio)\b|\bcual es tu ciudad\b|\b(de|desde) donde (nos )?(escribes|eres)\b|\bdonde (estas|te encuentras|vives|la enviamos|te la enviamos)\b/
 
 export function alreadyAskedCity(history: Turn[]): boolean {
-  return history.some(
-    (m) =>
-      m.role === "assistant" &&
-      ASKED_CITY.test(m.content.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase())
-  )
+  return history.some((m) => m.role === "assistant" && ASKED_CITY.test(plain(m.content)))
+}
+
+/** Lowercase and without accents, to compare. */
+function plain(text: string): string {
+  return text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
 }
 
 export interface CityRequest {
@@ -85,20 +92,76 @@ ${HOW_TO_MARK}`
   return `## CIUDAD DEL CLIENTE
 Todavia no la sabemos. Preguntasela UNA vez, con naturalidad, en la primera respuesta en la que le des informacion o precio de un producto. Primero responde lo que pregunto; despues cierra con la pregunta de la ciudad y para que sirve: "En que ciudad estas? Asi te digo si te la enviamos o la ves en la tienda".
 - En ese mensaje la pregunta de la ciudad ES la pregunta de cierre (reemplaza la de la regla 11b y el paso de la regla 12): no hagas dos preguntas en el mismo mensaje.
-- NO se la preguntes si solo saludo y no sabes que busca, si pregunta por taller, Bike Fit, clases o una cita, si ya esta pagando o separando, si esta molesto o si se esta despidiendo. En esos casos sigue normal y se la preguntas despues.
+- NO se la preguntes si solo saludo y no sabes que busca, si pregunta por taller, Bike Fit, clases o una cita, si en ESTE mensaje esta pagando, si esta molesto o si se esta despidiendo. En esos casos sigue normal y se la preguntas despues.
 - Si en el mensaje que vas a responder ya dijo su ciudad, no se la preguntes.
 ${HOW_TO_MARK}`
 }
 
+/** What the bot is told about the city, and whether it still has to ask. */
+export interface CityContext {
+  /** For the system prompt. "" when the contact could not be read. */
+  block: string
+  /** The city is unknown and was never asked in this chat. */
+  mustAsk: boolean
+}
+
+/** Reminder placed after the customer's message, where the model heeds it. */
+const ASK_NOTE = `[Nota del sistema, NO es del cliente: todavia no sabemos en que ciudad esta y no se lo has preguntado. Si en esta respuesta le das informacion o precio de un producto, cierra preguntandole en que ciudad esta. Esa es tu UNICA pregunta: la estatura, la talla y el nombre se los pides en el siguiente mensaje. Si en su mensaje ya dijo la ciudad, no se la preguntes y agrega la marca [CIUDAD: municipio].]`
+
+export function askNote(context: CityContext): string {
+  return context.mustAsk ? ASK_NOTE : ""
+}
+
+const CITY_QUESTION =
+  "¿Y en qué ciudad estás? Así te cuento si te hacemos el envío o nos visitas en la tienda."
+
+/** The reply gave a price or the page of a product. */
+const PRODUCT_INFO = /\$\s?\d|bicicletasveloce\.com\/producto\//i
+
+/** A person takes over or an appointment is being set: not the moment. */
+const HANDOFF_MARKER = /\[(ASESOR|CITA)\b/i
+
+/** The customer's message is about something else, or already names a place. */
+const NOT_THE_MOMENT =
+  /\b(taller|mantenimiento|alistad\w*|revision|bike ?fit|retul|clases?|indoor|citas?|agend\w*|pago|pague|pagar|consign\w*|transfer\w*|comprobante|abono|gracias|chao|adios)\b/
+const NAMES_A_CITY =
+  /\b(medellin|envigado|sabaneta|itagui|bello|la estrella|caldas|copacabana|rionegro|el retiro|la ceja|marinilla|guarne|caucasia|apartado|bogota|chia|cajica|zipaquira|soacha|cali|palmira|jamundi|yumbo|buga|tulua|barranquilla|soledad|cartagena|santa marta|monteria|sincelejo|valledupar|riohacha|bucaramanga|floridablanca|giron|cucuta|pereira|dosquebradas|manizales|armenia|ibague|neiva|pasto|popayan|villavicencio|tunja|duitama|sogamoso|yopal|quibdo|florencia|san andres)\b/
+
 /**
- * The city block for a contact, or "" when it cannot be read (the bot then
- * answers without asking).
+ * What to do with a finished reply: take the city out of it and, when the
+ * bot had to ask and did not, add the question.
  */
-export async function getCityBlock(
+export function settleCity(
+  reply: string,
+  context: CityContext,
+  customerMessage: string
+): CityRequest {
+  const result = extractCity(reply)
+  if (!context.mustAsk || result.city || !result.text) return result
+
+  const said = plain(customerMessage)
+  if (
+    !PRODUCT_INFO.test(result.text) ||
+    HANDOFF_MARKER.test(result.text) ||
+    NOT_THE_MOMENT.test(said) ||
+    NAMES_A_CITY.test(said) ||
+    alreadyAskedCity([{ role: "assistant", content: result.text }])
+  ) {
+    return result
+  }
+  return { text: `${result.text}\n\n${CITY_QUESTION}`, city: null }
+}
+
+/**
+ * The city context of a contact. When it cannot be read the bot answers
+ * without asking.
+ */
+export async function getCityContext(
   supabase: AdminClient,
   contactId: string,
   history: Turn[]
-): Promise<string> {
+): Promise<CityContext> {
+  const unread: CityContext = { block: "", mustAsk: false }
   try {
     const { data, error } = await supabase
       .from("crm_contacts")
@@ -107,16 +170,15 @@ export async function getCityBlock(
       .maybeSingle()
     if (error || !data) {
       if (error) console.error("[City] Could not read the contact's city:", error)
-      return ""
+      return unread
     }
     const contact = data as { city: string | null; city_source: string | null }
-    return cityBlock({
-      knownCity: contact.city_source ? cleanCity(contact.city) : null,
-      asked: alreadyAskedCity(history),
-    })
+    const knownCity = contact.city_source ? cleanCity(contact.city) : null
+    const asked = alreadyAskedCity(history)
+    return { block: cityBlock({ knownCity, asked }), mustAsk: !knownCity && !asked }
   } catch (e) {
     console.error("[City] Could not read the contact's city:", e)
-    return ""
+    return unread
   }
 }
 
