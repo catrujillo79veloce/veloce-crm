@@ -518,8 +518,7 @@ Windows no sirve con coexistencia) y el bot contesta en ese mismo chat.
    lint y `eslint.ignoreDuringBuilds`; CI mínimo (lint, tsc, test); `.env.example`;
    tres pantallas de configuración que dicen "guardado" sin guardar; teléfono del
    operador repetido como valor por defecto en varios archivos.
-8. **Dudas abiertas para Carlos:** clases de Indoor del 31-dic (el bot no las ofrece ese día);
-   financiación (aún no tiene).
+8. **Dudas abiertas para Carlos:** financiación (aún no tiene).
 
 ## Sin verificar con tráfico real
 
