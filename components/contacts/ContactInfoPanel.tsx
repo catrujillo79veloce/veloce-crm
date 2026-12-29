@@ -14,6 +14,7 @@ import { Avatar, Badge, Button, Card, CardContent } from "@/components/ui"
 import { ChannelBadge } from "./ChannelBadge"
 import { useI18n } from "@/lib/i18n/config"
 import { CYCLING_EXPERIENCES } from "@/lib/constants"
+import { DEFAULT_CITY } from "@/lib/contacts/city"
 import type { Contact } from "@/lib/types"
 import { whatsappLink } from "@/lib/utils"
 
@@ -95,6 +96,8 @@ export function ContactInfoPanel({ contact }: ContactInfoPanelProps) {
 
         {/* Location */}
         {(contact.city || contact.neighborhood) && (
+          // Every contact starts as "Medellin": until someone says where the
+          // customer is, the panel says so instead of showing the default.
           <div className="space-y-2 text-sm">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-gray-400">
               Ubicacion
@@ -102,7 +105,12 @@ export function ContactInfoPanel({ contact }: ContactInfoPanelProps) {
             <div className="flex items-center gap-2.5 text-gray-600">
               <MapPin className="h-4 w-4 text-gray-400 shrink-0" />
               <span>
-                {[contact.neighborhood, contact.city]
+                {[
+                  contact.neighborhood,
+                  contact.city_source || contact.city !== DEFAULT_CITY
+                    ? contact.city
+                    : "Ciudad sin confirmar",
+                ]
                   .filter(Boolean)
                   .join(", ")}
               </span>

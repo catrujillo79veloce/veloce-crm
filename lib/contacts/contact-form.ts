@@ -123,6 +123,8 @@ export function newContactRow(form: ContactFormData): Record<string, unknown> {
     city: form.city?.trim() || "Medellin",
     status: form.status || "active",
   }
+  // The form opens with "Medellin" written: only another city was typed.
+  if (row.city !== "Medellin") row.city_source = "team"
   if (form.email) row.email = form.email.trim().toLowerCase()
   if (form.phone) row.phone = normalizePhone(form.phone)
   if (form.whatsapp_phone) row.whatsapp_phone = normalizePhone(form.whatsapp_phone)

@@ -23,6 +23,7 @@
 import { topOfStage } from "@/lib/leads/position"
 import type { createAdminClient } from "@/lib/supabase/admin"
 import type { FacebookLeadData, ParsedLeadgenEvent } from "@/lib/integrations/facebook"
+import { formCity } from "@/lib/contacts/city"
 import { describeDbError, type DbError } from "@/lib/contacts/identity"
 import {
   assignContactIfUnassigned,
@@ -71,7 +72,7 @@ export async function saveLeadAdSubmission(
     last_name: lastName,
     source: "facebook_lead_ads",
     source_detail: `form:${event.formId}`,
-    city: lead.city || "Medellin",
+    ...formCity(lead.city),
     status: "active",
     interests: [],
     ...(email ? { email } : {}),

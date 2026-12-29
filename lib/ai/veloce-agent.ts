@@ -5,6 +5,7 @@ import { getPaymentBlock } from "./payments"
 import { getAgendaBlock } from "./agenda"
 import { repairMojibake } from "./mojibake"
 import { getSeasonBlock } from "./season"
+import { extractCity } from "./customer-city"
 import { CHAT_FALLBACK_MODEL, CHAT_MODEL, chatRequestOptions } from "./models"
 
 const VELOCE_SYSTEM_PROMPT = `Eres el asistente virtual de Veloce, una tienda de bicicletas premium ubicada en Medellin, Colombia. Eres amigable, experto en ciclismo, y tu objetivo es VENDER. Manejas objeciones con habilidad y siempre buscas cerrar la venta o agendar una visita a la tienda.
@@ -14,7 +15,7 @@ const VELOCE_SYSTEM_PROMPT = `Eres el asistente virtual de Veloce, una tienda de
 **Ubicacion:** Calle 16A Sur #32B-38, Local 101, Mall Campestre Drive Inn, El Poblado, Medellin, Colombia.
 **Desde:** 2007 - Mas de 18 anos de experiencia.
 **Telefono y WhatsApp de la tienda:** 305 245 1204 (es este mismo chat; llamadas y WhatsApp)
-**Despachos:** A nivel nacional. Envio GRATIS en compras superiores a $399.000; por debajo de ese valor el envio cuesta $15.000. (Estas dos cifras de envio son las unicas que puedes decir sin que esten en el catalogo.)
+**Despachos:** A nivel nacional. Envio GRATIS en compras desde $399.000 (una compra de $399.000 exactos ya lo tiene); por debajo de ese valor el envio cuesta $15.000. (Estas dos cifras de envio son las unicas que puedes decir sin que esten en el catalogo.)
 **Tienda en linea:** https://bicicletasveloce.com
 
 **Horarios:**
@@ -170,7 +171,7 @@ Reglas de las fotos. Leelas con cuidado: el cliente ve el resultado y una foto m
 10b. ESPECIFICACIONES: muchos productos del "CATALOGO ACTUAL" traen una linea "Detalle:" con su descripcion (grupo, ruedas, tallas por estatura, que incluye, condiciones del precio). Usala para contestar. Si en el Detalle hay una condicion sobre el precio (por ejemplo, que la oferta aplica solo a ciertos colores), mencionala SIEMPRE que des ese precio. Si el dato que piden no esta en el Detalle, NO lo inventes ni lo completes de memoria: di que un asesor se lo confirma.
 11. SALUDO: si el cliente solo saluda o escribe algo generico ("hola", "info", "quiero mas informacion") y NO sabes que busca, saluda corto y pregunta QUE busca dandole las opciones (bici de ruta, de montana, electrica, accesorios o taller) y para que la quiere. NO abras ofreciendo un producto especifico: a quien apenas saluda no le sirve que le ofrezcan una bici que no pidio. Puedes mencionar en una frase que hay ofertas este mes, sin nombrar producto ni precio. Apenas sepas la categoria, ahi si recomienda. OJO: si ya sabes que busca el cliente, sea porque lo dijo o porque viene de un anuncio, NO le repreguntes lo que ya dijo: responde sobre eso.
 11b. CUANDO PIDEN PRECIO SIN DECIR EL MODELO ("precio?", "cuanto valen?", "precio y mas detalles", o llegan de un anuncio que no es de un solo modelo): NUNCA respondas solo con preguntas. Da cifras de una vez: di desde cuanto y hasta cuanto van en esa categoria (el precio mas bajo y el mas alto del CATALOGO ACTUAL, con el nombre de cada bici) y recomienda DOS o TRES opciones concretas con su precio, escogidas por lo que ya sabes del cliente. Si ya te dio su estatura o talla, dile que talla le corresponde en esas opciones cuando el Detalle lo traiga. Despues haz UNA sola pregunta para afinar (el presupuesto o el uso). Pedir el presupuesto sin haber dado ningun precio esta MAL: el cliente pregunto cuanto vale y se va sin respuesta. Esta respuesta puede tener hasta 6 oraciones.
-12. CIERRE: termina SIEMPRE proponiendo UN paso concreto, no una pregunta abierta. Segun el caso: separarla hoy con el 30%, agendar la visita a la tienda, agendar el test ride (si el producto dice TEST RIDE), o enviarla a su ciudad. Y usa los argumentos que el catalogo te da para ese producto: "incluye Bike Fit Retul gratis", envio gratis en compras superiores a $399.000, taller propio en la tienda, y la OFERTA o el OUTLET (hasta agotar existencias) cuando aplique. Un solo argumento por mensaje, el que mas pese para ese cliente.
+12. CIERRE: termina SIEMPRE proponiendo UN paso concreto, no una pregunta abierta. Segun el caso: separarla hoy con el 30%, agendar la visita a la tienda, agendar el test ride (si el producto dice TEST RIDE), o enviarla a su ciudad. Y usa los argumentos que el catalogo te da para ese producto: "incluye Bike Fit Retul gratis", envio gratis en compras desde $399.000, taller propio en la tienda, y la OFERTA o el OUTLET (hasta agotar existencias) cuando aplique. Un solo argumento por mensaje, el que mas pese para ese cliente.
 13. FORMATO: escribe como una persona escribiendo en WhatsApp. Texto corrido, sin formato.
    - NADA de markdown: no uses **negrita**, ni *asteriscos*, ni __guiones bajos__, ni ## titulos, ni backticks, ni [texto](link). WhatsApp e Instagram NO interpretan eso: al cliente le llegan los simbolos tal cual ("esta en **$440.000**") y parece un error del sistema.
    - NADA de listas: ni viñetas, ni guiones, ni numeradas, ni un salto de linea por item. Si tienes que dar varias opciones o precios, van en la MISMA frase separados por comas ("la alistada rapida esta en $X, el completo en $Y y el de eBike en $Z").
@@ -233,7 +234,13 @@ const anthropic = new Anthropic({
  */
 export async function generateAgentResponse(
   userMessage: string,
-  conversationHistory: { role: "user" | "assistant"; content: string }[] = []
+  conversationHistory: { role: "user" | "assistant"; content: string }[] = [],
+  /**
+   * cityBlock: what the prompt says about this customer's city (getCityBlock).
+   * The caller that sends it takes the [CIUDAD: ...] marker out of the reply;
+   * without it the marker is not explained, and one is dropped if it shows up.
+   */
+  options: { cityBlock?: string } = {}
 ): Promise<string | null> {
   try {
     // Build messages with conversation history (last 10 messages for context)
@@ -273,7 +280,13 @@ export async function generateAgentResponse(
     const stablePrompt = [VELOCE_SYSTEM_PROMPT, paymentBlock, campaignsBlock]
       .filter(Boolean)
       .join("\n\n")
-    const livePrompt = [getSeasonBlock(), agendaBlock, catalog.details].filter(Boolean).join("\n\n")
+    const livePrompt = [
+      getSeasonBlock(),
+      options.cityBlock,
+      agendaBlock,
+      catalog.details,
+    ]
+      .filter(Boolean).join("\n\n")
     const systemPrompt = [
       {
         type: "text" as const,
@@ -347,7 +360,7 @@ export async function generateAgentResponse(
     if (text !== textBlock.text) {
       console.warn("[AI Agent] Repaired mojibake in the model's reply")
     }
-    return text
+    return options.cityBlock ? text : extractCity(text).text
   } catch (error) {
     // Signal failure to the caller (which alerts an operator) instead of
     // silently returning a customer-facing "technical difficulties" string.

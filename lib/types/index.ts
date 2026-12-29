@@ -85,6 +85,8 @@ export interface Contact {
   gender: string | null
   address: string | null
   city: string
+  /** Who told us the city: customer | form | team. Null: it is the default. */
+  city_source?: string | null
   neighborhood: string | null
   cycling_experience: CyclingExperience | null
   bike_type: string | null

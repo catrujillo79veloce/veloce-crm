@@ -51,7 +51,22 @@ El prompt se arma con (`lib/ai/`):
 
 Marcas que el bot escribe y el sistema quita antes de enviar:
 `[FOTO: producto]`, `[ASESOR: motivo]` (avisa al operador por WhatsApp),
-`[CITA: servicio | fecha hora | nombre]` (crea la cita en la agenda).
+`[CITA: servicio | fecha hora | nombre]` (crea la cita en la agenda),
+`[CIUDAD: municipio]` (guarda la ciudad en la ficha).
+
+**Ciudad del cliente** (`customer-city.ts`, `lib/contacts/city.ts`, migración 011;
+28-dic). `crm_contacts.city` es obligatoria y todo contacto nace con "Medellin":
+sola no dice nada (los 1.200 contactos decían Medellín, incluidos los de los
+anuncios de Cali y Bogotá). La que vale es la que trae `city_source`: `customer`
+(la dijo en el chat), `form` (formulario de Meta) o `team` (la escribieron en el
+CRM; el bot no la pisa). Vacía = nadie la ha confirmado y la ficha dice "Ciudad
+sin confirmar". El bot la pregunta UNA vez, como pregunta de cierre, en la
+primera respuesta con información de un producto; que ya se preguntó se lee de
+los mensajes propios (últimos 10), no se le deja al modelo. Se guarda sin tildes
+("Bogota") porque el filtro de audiencias no las ignora. Si la ficha no se puede
+leer, el bot contesta sin preguntar. Al fusionar dos contactos queda la del que
+se conserva. Ventas por zona: `select city, source_detail, count(*) from
+crm_contacts where city_source is not null group by 1, 2 order by 3 desc`.
 
 Otras piezas:
 - Agenda (`lib/appointments/`, 26-dic): el equipo puede poner una cita a

@@ -160,9 +160,17 @@ export async function saveContactEdit(
     }
   }
 
+  // A city the user typed is a real one, not the "Medellin" every contact
+  // starts with. (An older page sends every field, typed or not.)
+  const typedCity = isEditableContact(original) && "city" in changes
+
   let query = supabase
     .from("crm_contacts")
-    .update({ ...changes, updated_at: new Date().toISOString() })
+    .update({
+      ...changes,
+      ...(typedCity ? { city_source: "team" } : {}),
+      updated_at: new Date().toISOString(),
+    })
     .eq("id", id)
   for (const [column, value] of Object.entries(expected)) {
     query = value === null ? query.is(column, null) : query.eq(column, value)

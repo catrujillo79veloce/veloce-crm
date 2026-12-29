@@ -17,6 +17,7 @@ import {
 } from "@/lib/integrations/instagram"
 import { downloadAndStore } from "@/lib/integrations/media-storage"
 import { generateAgentResponse } from "@/lib/ai/veloce-agent"
+import { extractCity, getCityBlock, saveCustomerCity } from "@/lib/ai/customer-city"
 import { detectHotMessage, sendHotAlert } from "@/lib/ai/hot-detector"
 import { notifyAdminOfNewMessage, alertAdminSystemFailure } from "@/lib/ai/notify-admin"
 import { shouldAIReply } from "@/lib/ai/should-reply"
@@ -432,14 +433,20 @@ async function processMessengerMessages(body: any) {
         // If the user came from an ad, tell the bot which one so a bare
         // "info" / "precio?" can be answered in context (parity with WhatsApp).
         const adContext = buildAdContext(referral)
-        const aiResponse = await generateAgentResponse(
+        const cityBlock = await getCityBlock(supabase, contactId, conversationHistory)
+        const aiReply = await generateAgentResponse(
           adContext + promptForAI,
-          conversationHistory
+          conversationHistory,
+          { cityBlock }
         )
+        // The customer said where they are: the bot marks it with [CIUDAD: ...].
+        // Saved even if this reply ends up not being sent; the fact stands.
+        const { text: aiResponse, city } = extractCity(aiReply ?? "")
+        if (city) background.push(saveCustomerCity(supabase, contactId, city))
 
         // AI failed — alert the operator instead of silently sending a canned
         // reply, and let a human take over.
-        if (!aiResponse) {
+        if (!aiReply) {
           await alertAdminSystemFailure(
             "Bot de IA caído",
             `La IA no pudo responder un Messenger (contacto ${contactId}). Revisa el modelo/credenciales de Anthropic — atiende manualmente mientras tanto.`
