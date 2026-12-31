@@ -9,6 +9,8 @@ import type { SupabaseClient } from "@supabase/supabase-js"
  */
 export const SPECIAL_HOURS: Record<string, { open: string; close: string }> = {
   "2026-12-31": { open: "10:00", close: "15:00" },
+  // Normal shop hours, but no Indoor classes that morning.
+  "2027-01-04": { open: "10:00", close: "19:00" },
 }
 
 /**

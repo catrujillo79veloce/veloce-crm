@@ -101,6 +101,18 @@ test("closed dates are validated", async () => {
   )
 })
 
+test("4-ene: no Indoor classes, everything else at the usual hours", () => {
+  const t = (hhmm: string, day = "2027-01-04") => new Date(`${day}T${hhmm}:00-05:00`)
+  for (const [from, to] of [["06:00", "07:00"], ["07:00", "08:00"], ["08:00", "09:00"]]) {
+    assert.equal(fitsShopHours("indoor_cycling", t(from), t(to)), false)
+  }
+  assert.equal(fitsShopHours("asesoria_compra", t("10:00"), t("10:30")), true)
+  assert.equal(fitsShopHours("bike_fit_retul", t("18:00"), t("19:00")), true)
+  assert.equal(fitsShopHours("taller_mantenimiento", t("10:00"), t("19:00")), true)
+  const d = "2027-01-05"
+  assert.equal(fitsShopHours("indoor_cycling", t("06:00", d), t("07:00", d)), true)
+})
+
 test("31-dic: only what fits between 10 and 3 is offered or booked", () => {
   const t = (hhmm: string, day = "2026-12-31") => new Date(`${day}T${hhmm}:00-05:00`)
   assert.equal(fitsShopHours("asesoria_compra", t("10:00"), t("10:30")), true)

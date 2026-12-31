@@ -82,6 +82,9 @@ Otras piezas:
   Un día con horario corto (31-dic: 10 AM–3 PM) va en DOS sitios: `SPECIAL_HOURS`
   (`closed-dates.ts`; el bot no ofrece ni agenda nada fuera de esas horas) y
   `SPECIAL_DAYS` (`lib/ai/season.ts`; lo que le dice al cliente).
+  El mismo par sirve para un día sin clases: el lunes 4-ene va de 10 AM a 7 PM
+  y así quedan fuera las de 6, 7 y 8 AM. Un día cerrado del todo (sábado 2-ene)
+  va en `agenda_closed_dates` y en `SPECIAL_DAYS`.
 - `escalation.ts`: el operador puede contestar un aviso deslizando en WhatsApp y
   la respuesta le llega al cliente (`crm_admin_alerts`).
 - `auto-followup.ts`: seguimiento automático 9 AM y ~6 PM (crons en

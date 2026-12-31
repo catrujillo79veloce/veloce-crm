@@ -48,8 +48,18 @@ test("2-ene (Saturday) is closed too and the shop is back on Monday 4", () => {
   }
 })
 
-test("after 2-ene the block disappears by itself", () => {
-  assert.equal(getSeasonBlock(at("2027-01-03")), "")
+test("4-ene: normal hours but no Indoor classes", () => {
+  for (const day of ["2026-12-31", "2027-01-03", "2027-01-04"]) {
+    const line = getSeasonBlock(at(day))
+      .split("\n")
+      .find((l) => l.includes("(2027-01-04)"))
+    assert.ok(line?.includes("NO hay clases de Indoor"), day)
+    assert.ok(line?.includes("10:00 AM a 7:00 PM"), day)
+  }
+})
+
+test("after 4-ene the block disappears by itself", () => {
+  assert.equal(getSeasonBlock(at("2027-01-05")), "")
 })
 
 test("31-dic: short day until 3 PM, told until that day is over", () => {
