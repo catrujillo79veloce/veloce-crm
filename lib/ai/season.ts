@@ -3,7 +3,7 @@
 //
 // A small block that goes into the LIVE (uncached) part of the prompt, so it
 // turns itself on and off by date and never touches the cached rules. Dates
-// are Colombia dates (bogotaToday). After 1-ene it returns "" and the bot is
+// are Colombia dates (bogotaToday). After 2-ene it returns "" and the bot is
 // back to normal with no deploy needed.
 // ---------------------------------------------------------------------------
 
@@ -18,6 +18,8 @@ const SPECIAL_DAYS: Record<string, string> = {
   "2026-12-31":
     "la tienda abre de 10:00 AM a 3:00 PM (jornada corta por fin de ano). Ese dia NO hay clases de Indoor en el centro de entrenamiento ni Bike Fit: si lo piden para ese dia, dilo y ofrece otro",
   "2027-01-01": "la tienda NO abre (es festivo, Ano Nuevo)",
+  "2027-01-02":
+    "la tienda NO abre aunque sea sabado. Volvemos el lunes 4 de enero de 2027 a las 10:00 AM",
 }
 
 export function getSeasonBlock(now: Date = new Date()): string {

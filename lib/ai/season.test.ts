@@ -40,8 +40,16 @@ test("from 30-dic to 1-ene it wishes a happy new year", () => {
   assert.ok(b.includes("2027-01-01") && b.includes("Ano Nuevo)"))
 })
 
-test("after 1-ene the block disappears by itself", () => {
-  assert.equal(getSeasonBlock(at("2027-01-02")), "")
+test("2-ene (Saturday) is closed too and the shop is back on Monday 4", () => {
+  for (const day of ["2026-12-31", "2027-01-02"]) {
+    const b = getSeasonBlock(at(day))
+    assert.ok(b.includes("2027-01-02"), day)
+    assert.ok(b.includes("lunes 4 de enero"), day)
+  }
+})
+
+test("after 2-ene the block disappears by itself", () => {
+  assert.equal(getSeasonBlock(at("2027-01-03")), "")
 })
 
 test("31-dic: short day until 3 PM, told until that day is over", () => {
